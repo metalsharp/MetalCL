@@ -10,6 +10,18 @@ MetalCL will be an OpenCL implementation that runs directly on Metal. It replace
 
 Written 2026-12-15. Statements marked *(probed)* were tested that day on an Apple M6 with macOS 27.3. Sources are at the end.
 
+## Where it stands (2026-12-16)
+
+Days 1 to 9 are done, and Day 10 is down to publishing.
+
+- **Everything in [What 1.0.0 must contain](#what-100-must-contain) is in**, including coarse-grained SVM for 64-bit programs. Read-write images, planned for 1.2, are in 1.0.0 too.
+- **Conformance:** every test that applies passes on macOS, from OpenCL C (2,651) and from SPIR-V (2,580). In Wine the only failures come from Wine's C library and, in arm64 Wine's 32-bit mode, from FEX's reduced-precision x87. [Results](docs/conformance.md).
+- **Speed:** as fast as Apple's OpenCL or faster in nearly every measurement; LuxMark scores 2 to 5% higher. [Measurements](docs/performance.md).
+- **Programs:** clinfo, clpeak, LuxMark, darktable and hashcat natively; LuxMark and hashcat for Windows in both Wines. Native hashcat deadlocks when a wordlist is small enough to trigger its amplifier ([#1](https://github.com/metalsharp/MetalCL/issues/1)).
+- **Packages:** built and installed from scratch, natively and into a new Wine prefix. Notarization waits for the signing secrets in this repository.
+
+Found on the way, outside MetalCL: in MetalSharp's arm64 Wine, 32-bit programs sometimes do not exit (FEX's `BTCpuProcessTerm` is empty), and with `FEX_X87REDUCEDPRECISION=0` FEX's x87 remainder gives wrong `fmod` results.
+
 ## Decisions
 
 | Question | Decision | Why |
@@ -224,7 +236,7 @@ Two parallel tracks:
 | Release | Contents | Main difficulty |
 |---|---|---|
 | **1.1** | Double precision, OpenGL sharing with WineMetalGL, command buffers, extended sub-group functions | Apple GPUs have no doubles. WineMetalGL's software doubles are a start, but OpenCL also needs the whole math library, and it will be slow. |
-| **1.2** | Generic address space, program-scope variables, read-write images, stronger atomics, pipes, device-side enqueue | AIR has no generic pointers, so they must be resolved at compile time or tagged. |
+| **1.2** | Generic address space, program-scope variables, stronger atomics, pipes, device-side enqueue | AIR has no generic pointers, so they must be resolved at compile time or tagged. |
 | **1.3** | Cooperative matrices, small AI number formats, Vulkan and Direct3D sharing | Some of these specifications are still changing. |
 
 ## What "fully working" can mean
