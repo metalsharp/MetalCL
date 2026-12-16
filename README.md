@@ -1,38 +1,101 @@
-# MetalCL
+<h1 align="center">MetalCL</h1>
 
-OpenCL 3.1 on Metal, for Macs with Apple silicon. It replaces Apple's OpenCL framework, which stopped at version 1.2, for:
+<p align="center">
+  <a href="https://github.com/metalsharp/MetalCL/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/metalsharp/MetalCL?style=for-the-badge&display_name=release&label=Release&color=8A2BE2&logo=github&logoColor=white"></a>
+  <a href="https://github.com/metalsharp/MetalCL/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/metalsharp/MetalCL/total?style=for-the-badge&label=Downloads&color=2EA44F&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/metalsharp/MetalCL/blob/main/LICENSE"><img alt="License: LGPL-3.0-or-later" src="https://img.shields.io/badge/License-LGPL--3.0--or--later-blue?style=for-the-badge&logo=gnu&logoColor=white"></a>
+  <a href="https://discord.gg/H3YrTQ9ZJU"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20Chat-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+</p>
 
-- native programs, arm64 and x86_64
-- Windows programs in x86_64 Wine and CrossOver
-- Windows programs in arm64 Wine, such as MetalSharp's
+___
 
-It needs macOS 15 or later, and neither Xcode nor any other tool. Windows programs can be 64-bit or 32-bit.
+### What It Is
 
-## Get it
+MetalCL replaces Apple's OpenCL framework, which stopped at OpenCL 1.2, with **OpenCL 3.1 on Metal**. It works for native Mac programs and for Windows programs under Wine, on Macs with Apple silicon and macOS 15 or later. Nothing else is needed: no Xcode, and no changes to the programs.
+
+### Quick Start
 
 | You have | Do this |
 | --- | --- |
 | Homebrew | `brew install metalsharp/tap/metalcl`, then `metalcl-run PROGRAM` |
-| A Mac program | Take `macos` from the [releases](https://github.com/metalsharp/MetalCL/releases) and follow [its guide](docs/using-native.md) |
-| Wine or CrossOver | Take `wine-x86_64` or `wine-arm64` from the [releases](https://github.com/metalsharp/MetalCL/releases) and follow [its guide](docs/using-wine.md) |
+| A Mac program | Download `macos` from the [latest release](https://github.com/metalsharp/MetalCL/releases/latest) and follow [the guide for Mac programs](docs/using-native.md) |
+| Wine or CrossOver | Download `wine-x86_64` or `wine-arm64` from the [latest release](https://github.com/metalsharp/MetalCL/releases/latest) and follow [the guide for Wine](docs/using-wine.md) |
 
-## What to expect
+---
 
-- **Features.** Everything that OpenCL 3.1 requires, and images, half precision, sub-groups, SPIR-V and coarse-grained shared virtual memory. Apple's GPUs have no double precision, so neither does MetalCL. [What is not supported](docs/unsupported.md) lists the rest.
-- **Correctness.** [Results of the Khronos conformance tests](docs/conformance.md), natively and in Wine, with a reason for every test that does not pass. MetalCL has not been submitted to Khronos and is not certified as conformant.
-- **Speed.** [Measurements against Apple's OpenCL](docs/performance.md).
+| Where | Programs | Package |
+| --- | --- | --- |
+| macOS | Native arm64 and x86_64 programs, linked to MetalCL or run with `metalcl-run` | `metalcl-<version>-macos` |
+| x86_64 Wine and CrossOver | 64-bit and 32-bit Windows programs | `metalcl-<version>-wine-x86_64` |
+| arm64 Wine, such as MetalSharp's | 64-bit and 32-bit Windows programs, through FEX | `metalcl-<version>-wine-arm64` |
 
-## Documentation
-
-| | |
+| Feature | In MetalCL |
 | --- | --- |
-| [Building](docs/building.md) | From source, and how the source is arranged |
-| [Testing](docs/testing.md) | The conformance tests and our own |
-| [Decisions](docs/decisions) | Why MetalCL is made the way it is, including the faults in Metal that it works around |
-| [Roadmap](ROADMAP.md) | What was planned, and what comes after 1.0.0 |
+| OpenCL 3.1 | Everything it requires |
+| Images | 1D, 2D, 3D and arrays, also read-write, with samplers |
+| Half precision | `cl_khr_fp16` |
+| Sub-groups | The OpenCL 3.1 functions, with ballots, shuffles, rotation and clustered reductions |
+| Integer dot products | `cl_khr_integer_dot_product` |
+| SPIR-V | Programs as SPIR-V 1.0 to 1.6, as well as OpenCL C |
+| Shared virtual memory | Coarse-grained, in 64-bit programs |
+| Double precision | No: Apple's GPUs have none |
 
-Please report problems in the [issues](https://github.com/metalsharp/MetalCL/issues). Say which program, and include what it prints with `METALCL_LOG=1`.
+The compiler is stock Clang and LLVM: OpenCL C goes to LLVM IR, which MetalCL lowers to Apple's AIR and links into a Metal library, in a separate `libMetalCLCompiler.dylib`. The runtime, `libMetalCL.dylib`, carries out OpenCL on Metal directly and does not use Apple's OpenCL. Under Wine, `metalcl.dll` and `metalcl.so` pass each call to the same library, with an `opencl.dll` in the prefix that forwards to it. Wine itself is not patched ([Build it yourself](docs/building.md)).
+
+## Conformance totals | ([Results](docs/conformance.md))
+
+<table>
+<tr>
+<td valign="top">
+<table>
+<tr><th align="left">macOS</th><th align="right">Passed</th><th align="right">Failed</th><th align="right">Pass rate</th></tr>
+<tr><td>OpenCL C</td><td align="right">2,651</td><td align="right">0</td><td align="right">100%</td></tr>
+<tr><td>SPIR-V</td><td align="right">2,580</td><td align="right">0</td><td align="right">100%</td></tr>
+</table>
+</td>
+<td valign="top">
+<table>
+<tr><th align="left">Wine</th><th align="right">Passed</th><th align="right">Failed</th><th align="right">Pass rate</th></tr>
+<tr><td>x86_64, 64-bit</td><td align="right">2,649</td><td align="right">1</td><td align="right">99.96%</td></tr>
+<tr><td>x86_64, 32-bit</td><td align="right">2,630</td><td align="right">1</td><td align="right">99.96%</td></tr>
+<tr><td>arm64, 64-bit</td><td align="right">2,649</td><td align="right">1</td><td align="right">99.96%</td></tr>
+<tr><td>arm64, 32-bit</td><td align="right">2,628</td><td align="right">3</td><td align="right">99.89%</td></tr>
+</table>
+</td>
+</tr>
+</table>
+
+All of the Khronos OpenCL conformance tests that apply, with every suite in full. The failures in Wine come from Wine's C library and from FEX, not from MetalCL: [the results](docs/conformance.md) give the reason for each, and for every test that was skipped. MetalCL has not been submitted to Khronos and is not certified as conformant.
+
+## Speed against Apple's OpenCL | ([Performance](docs/performance.md))
+
+| Test | Apple | MetalCL | MetalCL's speed |
+| --- | ---: | ---: | ---: |
+| Build a program of 22 kernels | 49.7 ms | 23.8 ms | 2.09x |
+| Enqueue many small kernels, each | 1.17 µs | 0.685 µs | 1.70x |
+| Multiply-add, `float4` | 2,621 Gop/s | 5,196 Gop/s | 1.98x |
+| `sin cos exp sqrt log pow`, fast maths | 111 Gcall/s | 326 Gcall/s | 2.95x |
+| Write a large buffer | 50.5 GB/s | 67.1 GB/s | 1.33x |
+| N-body | 90.1 Ginter/s | 114 Ginter/s | 1.27x |
+| Matrix multiplication | 507 Gflop/s | 506 Gflop/s | 1.00x |
+| LuxMark 3.1, Hotel | 4,248 | 4,451 | 1.05x |
+
+On an Apple M6 with a 12-core GPU. Above 1 is faster than Apple. Tested with LuxMark, darktable, hashcat, clpeak and clinfo, natively and in Wine.
+
+## Docs
+
+- [Mac programs](docs/using-native.md): installing, `metalcl-run`, linking, the Khronos ICD loader, settings, and how MetalCL differs from Apple's OpenCL.
+- [Wine and CrossOver](docs/using-wine.md): installing into a prefix or bottle, and the limits of 32-bit programs.
+- [Conformance results](docs/conformance.md): every run, with the reason for each failing and skipped test.
+- [Unsupported](docs/unsupported.md): the optional parts of OpenCL 3.1 that MetalCL does not have, and why.
+- [Performance](docs/performance.md): every measurement against Apple's OpenCL, and the programs tested.
+- [Test suite](docs/testing.md): the conformance tests and MetalCL's own, and how to run them.
+- [Build it yourself](docs/building.md): building from source, and how the source is arranged.
+
+Also: the [design decisions](docs/decisions/), including the faults in Metal that MetalCL works around, and the [roadmap](ROADMAP.md).
+
+Problems go in the [issues](https://github.com/metalsharp/MetalCL/issues): say which program, and include what it prints with `METALCL_LOG=1`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md). Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-Copyright (c) 2026 MetalSharp. LGPL-3.0-or-later: [`LICENSE`](LICENSE), which adds to the GNU General Public License version 3 in [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt).
+Copyright (c) 2026 MetalSharp. MetalCL is licensed under the GNU Lesser General Public License, version 3 or (at your option) any later version (`LGPL-3.0-or-later`): [`LICENSE`](LICENSE), which adds to the GNU General Public License version 3 in [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt). The parts that follow PoCL's Metal driver keep its MIT license ([`LICENSES/PoCL.txt`](LICENSES/PoCL.txt)).
