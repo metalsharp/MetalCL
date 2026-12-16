@@ -198,6 +198,8 @@ void Lower::optimize() {
   for (Function &f : M) {
     f.removeFnAttr(Attribute::OptimizeNone);
     f.removeFnAttr(Attribute::NoInline);
+    for (User *u : f.users())
+      if (auto *c = dyn_cast<CallBase>(u)) c->removeFnAttr(Attribute::NoInline);
     if (f.isDeclaration() || f.getCallingConv() == CallingConv::SPIR_KERNEL) continue;
     f.setLinkage(GlobalValue::InternalLinkage);
   }
@@ -459,7 +461,7 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
       ka.kind = ArgKind::Pod;
       ka.size = dl.getTypeAllocSize(load);
       align = std::max<uint64_t>(dl.getABITypeAlign(load).value(), byval ? a->getParamAlign().valueOrOne().value() : 1);
-    } else if (as == kDevice && bt.starts_with("image")) {
+    } else if (as == kDevice && bt.starts_with("image") && !bt.contains('*')) {
       ka.kind = ArgKind::Image, ka.size = 8;
       ka.image_dims = bt[5] - '0';
       ka.image_array = bt.contains("array"), ka.image_buffer = bt.contains("buffer"), ka.image_depth = bt.contains("depth");
@@ -681,6 +683,8 @@ void Lower::metadata() {
 }
 
 bool Lower::run() {
+  for (GlobalVariable &g : M.globals()) // SPIR-V does not say so itself
+    if (g.getAddressSpace() == kConstant && g.hasInitializer()) g.setConstant(true);
   replaceOpaqueTypes();
   lowerHelpers();
   optimize();

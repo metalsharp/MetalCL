@@ -6,3 +6,5 @@ synchronization   # sync.cl
 subgroup          # generated, from Metal's SIMD-group functions
 workitem          # workitem.cl
 atomic/atomic_work_item_fence.cl
+atomic/atomic_compare_exchange_strong.cl # compare_exchange.cl
+atomic/atomic_compare_exchange_weak.cl

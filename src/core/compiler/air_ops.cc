@@ -428,7 +428,7 @@ bool lowerIntrinsics(Module &m, std::string &why) {
   for (Function &f : m)
     for (Instruction &i : instructions(f)) {
       auto *c = dyn_cast<CallInst>(&i);
-      if ((c && c->getCalledFunction() && c->getCalledFunction()->isIntrinsic()) || i.getOpcode() == Instruction::FRem || isa<UnreachableInst>(i) || isMaskCast(i))
+      if ((c && c->getCalledFunction() && c->getCalledFunction()->isIntrinsic()) || i.getOpcode() == Instruction::FRem || isa<UnreachableInst>(i) || isa<PtrToAddrInst>(i) || isMaskCast(i))
         work.push_back(&i);
     }
   for (Instruction *i : work) {
@@ -440,6 +440,11 @@ bool lowerIntrinsics(Module &m, std::string &why) {
     }
     if (i->getOpcode() == Instruction::FRem) {
       i->replaceAllUsesWith(callAir(m, b, "air.fmod", i->getType(), {i->getOperand(0), i->getOperand(1)}));
+      i->eraseFromParent();
+      continue;
+    }
+    if (isa<PtrToAddrInst>(i)) { // new in LLVM 22
+      i->replaceAllUsesWith(b.CreatePtrToInt(i->getOperand(0), i->getType()));
       i->eraseFromParent();
       continue;
     }
@@ -460,7 +465,8 @@ bool lowerIntrinsics(Module &m, std::string &why) {
       c->eraseFromParent();
       continue;
     }
-    case Intrinsic::canonicalize: case Intrinsic::arithmetic_fence: case Intrinsic::expect: case Intrinsic::ssa_copy: r = x; break;
+    case Intrinsic::canonicalize: case Intrinsic::arithmetic_fence: case Intrinsic::expect: case Intrinsic::ssa_copy:
+    case Intrinsic::ptr_annotation: case Intrinsic::annotation: r = x; break;
     case Intrinsic::copysign: r = copysign(b, x, c->getArgOperand(1)); break;
     case Intrinsic::ldexp: r = ldexp(b, x, c->getArgOperand(1)); break;
     case Intrinsic::frexp: r = frexp(b, x, cast<StructType>(t)); break;

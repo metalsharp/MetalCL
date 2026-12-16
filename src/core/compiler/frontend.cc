@@ -1,5 +1,7 @@
 // OpenCL C and SPIR-V to LLVM IR for the spir64 target.
 #include "internal.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Module.h"
 #include "LLVMSPIRVLib/LLVMSPIRVLib.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticOptions.h"
@@ -90,6 +92,41 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
   return action.takeModule();
 }
 
+// The translator calls some built-ins through generic pointers that it has just made from
+// named ones. The kernel library has the named overloads only.
+static void nameAddressSpaces(llvm::Module &m) {
+  for (llvm::Function &f : llvm::make_early_inc_range(m)) {
+    if (!f.isDeclaration() || !f.getName().contains("PU3AS4")) continue;
+    for (llvm::User *u : llvm::make_early_inc_range(f.users())) {
+      auto *c = llvm::dyn_cast<llvm::CallInst>(u);
+      if (!c || c->getCalledOperand() != &f) continue;
+      std::string name = f.getName().str();
+      llvm::SmallVector<llvm::Value *, 6> args(c->args());
+      llvm::SmallVector<llvm::Type *, 6> types;
+      size_t at = 0;
+      for (llvm::Value *&a : args) {
+        if (a->getType()->isPointerTy() && a->getType()->getPointerAddressSpace() == 4) {
+          a = a->stripPointerCasts();
+          if ((at = name.find("PU3AS4", at)) == std::string::npos) break;
+          unsigned as = a->getType()->getPointerAddressSpace();
+          if (as == 0) name.erase(at + 1, 5);
+          else name[at + 5] = char('0' + as);
+          at++;
+        }
+        types.push_back(a->getType());
+      }
+      if (at == std::string::npos) continue;
+      auto callee = m.getOrInsertFunction(name, llvm::FunctionType::get(f.getReturnType(), types, false));
+      llvm::cast<llvm::Function>(callee.getCallee())->setCallingConv(f.getCallingConv());
+      auto *n = llvm::CallInst::Create(callee, args, "", c->getIterator());
+      n->setCallingConv(c->getCallingConv());
+      c->replaceAllUsesWith(n);
+      c->eraseFromParent();
+    }
+    if (f.use_empty()) f.eraseFromParent();
+  }
+}
+
 std::unique_ptr<llvm::Module> translateSpirv(llvm::LLVMContext &ctx, const std::string &il,
                                              const std::vector<std::pair<uint32_t, uint64_t>> &spec, std::string &log) {
   SPIRV::TranslatorOpts opts(SPIRV::VersionNumber::MaximumVersion);
@@ -104,6 +141,7 @@ std::unique_ptr<llvm::Module> translateSpirv(llvm::LLVMContext &ctx, const std::
     log += "error: invalid SPIR-V: " + err + "\n";
     return nullptr;
   }
+  nameAddressSpaces(*m);
   return std::unique_ptr<llvm::Module>(m);
 }
 
