@@ -11,6 +11,7 @@ import argparse, json, re, sys
 # their titles; without one, all). The first match counts.
 WHY = [
     (r"printf", r"int", True, "Windows only. The test expects `%06.5i` to pad with spaces, as C says, and compares with what the C library prints. Wine's pads with zeros. MetalCL's output is right.", r".*Wine.*"),
+    (r"conversions|math_brute_force", r"conversions|tgamma", True, "arm64 Wine, 32-bit only. The test computes its reference results on the CPU, and in MetalSharp's arm64 Wine 32-bit x86 code runs under FEX, which by default calculates with less precision than real x87, for speed. Here the reference results are wrong: `tgamma` of about 781 gives NaN instead of infinity. MetalCL's results are the same as in the other runs, where they pass. With `FEX_X87REDUCEDPRECISION=0` these two tests pass, but then FEX's x87 remainder gives `fmod` references that cannot be right, such as a remainder larger than the divisor.", r"arm64 Wine, 32-bit"),
     (r"images/(clCopyImage|clReadWriteImage|kernel_read_write)#4", r".*", False, "Mipmapped images (`cl_khr_mipmap_image`)"),
     (r"images/.*", r".*_CL_(UNORM_SHORT_5[56]5|UNORM_SHORT_555|UNORM_INT_?(2_)?101010.*|UN\w+_INT1[024]X\d_EXT|UNORM_INT24)", False, "Optional pixel formats: 565, 555, 101010, 10X6, 12X4, 14X2 and INT24"),
     (r"images/kernel_read_write.*", r"(cl_image_requirements|clGetImageReq|image2d_from|memInfo_image_from|imageInfo_image_from|image_from|cl_ext_image).*", False, "`cl_ext_image_requirements_info`, `cl_ext_image_from_buffer`, `cl_ext_image_raw10_raw12`"),
