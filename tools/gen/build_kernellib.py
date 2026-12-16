@@ -114,15 +114,22 @@ def main():
                                        capture_output=True, text=True, check=True).stdout.split()
                 drop = [n for n in names if n.startswith("_Z") and not on_doubles(n)]
                 if drop:
-                    r = subprocess.run([tool("llvm-extract"), "--delete", *(f"--func={n}" for n in drop), out + ".tmp", "-o", out + ".x"],
+                    # The toolchain has no llvm-extract: what is kept stays public, the rest becomes
+                    # internal and goes as dead code. Kept functions may not call what is dropped.
+                    keep = out + ".keep"
+                    with open(keep, "w") as k:
+                        k.write("\n".join(n for n in names if n not in drop) + "\n")
+                    r = subprocess.run([tool("opt"), "-passes=internalize,globaldce,strip-dead-prototypes",
+                                        f"-internalize-public-api-file={keep}", out + ".tmp", "-o", out + ".x"],
                                        capture_output=True, text=True)
+                    os.unlink(keep)
                     if r.returncode:
                         return f, None, r.stderr
-                    r = subprocess.run([tool("opt"), "-passes=globaldce,strip-dead-prototypes", out + ".x", "-o", out + ".tmp"],
-                                       capture_output=True, text=True)
-                    os.unlink(out + ".x")
-                    if r.returncode:
-                        return f, None, r.stderr
+                    os.replace(out + ".x", out + ".tmp")
+                    left = set(subprocess.run([tool("llvm-nm"), "--defined-only", "--format=just-symbols", out + ".tmp"],
+                                              capture_output=True, text=True, check=True).stdout.split()) & set(drop)
+                    if left:
+                        return f, None, "double-only module still needs: " + " ".join(sorted(left))
             os.rename(out + ".tmp", out)
         return f, out, ""
 
