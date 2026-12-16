@@ -20,7 +20,7 @@ set -eu
 die() { echo "$*" >&2; exit 1; }
 usage() { sed -n '4,6s/^#   //p' "$0" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
-REMOVE= BOTTLE= CX=
+REMOVE='' BOTTLE='' CX=''
 if test "${1:-}" = --remove; then REMOVE=1; shift; fi
 if test "${1:-}" = --bottle; then
     BOTTLE=${2:-}
@@ -50,7 +50,7 @@ WINDOWS=$PREFIX/drive_c/windows
 test -d "$WINDOWS/system32" || die "not a Wine prefix: $PREFIX"
 
 machine() { od -An -tx2 -j$(($(od -An -tu4 -j60 -N4 "$1") + 4)) -N2 "$1" | tr -d ' '; } # of a PE file
-WIN32=
+WIN32=''
 case $(machine "$WINDOWS/system32/ntdll.dll") in
 aa64) ARCH=arm64 PE=aarch64-windows UNIX=aarch64-unix ;;
 8664) ARCH=x86_64 PE=x86_64-windows UNIX=x86_64-unix ;;

@@ -32,15 +32,17 @@ for pe in $PES; do
     i386) cc=i686-w64-mingw32-clang rc=i686-w64-mingw32-windres ;;
     aarch64) cc="arm64ec-w64-mingw32-clang -marm64x" rc=arm64ec-w64-mingw32-windres ;;
     esac
-    kill_at= entry=DllMain
+    # ARM64EC code needs the toolchain's runtime helpers, so no -nostdlib there.
+    kill_at='' entry=DllMain nostdlib=-nostdlib
     if test $pe = i386; then kill_at=-Wl,--kill-at entry=DllMain@12; fi
+    if test $pe = aarch64; then nostdlib=''; fi
     mkdir -p "$OUT/$pe-windows" "$OBJ/$pe"
     $cc -shared -O2 -Wall -Wno-nullability-completeness -I"$ROOT/vendor/opencl-headers" -I"$GEN" -I"$ROOT/src/wine/pe" \
         -o "$OUT/$pe-windows/metalcl.dll" "$ROOT/src/wine/pe/metalcl.c" "$GEN/pe.gen.c" "$GEN/metalcl.def" -lntdll $kill_at
     printf 'int __stdcall DllMain(void *i, unsigned int r, void *p) { return 1; }\n' > "$OBJ/$pe/opencl.c"
     $rc -O res "$ROOT/src/wine/rc/opencl.rc" -o "$OBJ/$pe/opencl.res"
-    # ARM64EC code needs the toolchain's runtime helpers, so no -nostdlib there.
-    $cc -shared -O2 $( test $pe = aarch64 || echo -nostdlib ) -o "$OUT/$pe-windows/opencl.dll" "$OBJ/$pe/opencl.c" \
+    # shellcheck disable=SC2086
+    $cc -shared -O2 $nostdlib -o "$OUT/$pe-windows/opencl.dll" "$OBJ/$pe/opencl.c" \
         "$OBJ/$pe/opencl.res" "$GEN/opencl.def" -Wl,--entry,$entry -lkernel32
     # Wine loads a unix library only for a module with its builtin signature.
     python3 - "$OUT/$pe-windows/metalcl.dll" <<'PY'

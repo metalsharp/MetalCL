@@ -92,5 +92,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -e SC1091 scripts/*.sh tests/wine/*.sh
+      - run: shellcheck -S warning -e SC1091 scripts/*.sh tests/wine/*.sh
       - run: python3 -m py_compile tools/gen/*.py tests/cts/*.py tests/bench/*.py

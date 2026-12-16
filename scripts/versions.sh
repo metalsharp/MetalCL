@@ -1,4 +1,5 @@
 # What MetalCL is built with. Sourced by the other scripts and by CI.
+# shellcheck shell=sh disable=SC2034
 LLVM_TAG=llvmorg-23.1.7
 TRANSLATOR_COMMIT=75fe29c7b6157648660d3e3b8b2eb4b9ea19fd39   # SPIRV-LLVM-Translator
 SPIRV_HEADERS_COMMIT=7944ae8122329d77f6618b5984bd95335828eb1a
