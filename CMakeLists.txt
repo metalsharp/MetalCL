@@ -98,6 +98,16 @@ target_link_options(MetalCL PRIVATE -Wl,-dead_strip)
 set_target_properties(MetalCL PROPERTIES INSTALL_NAME_DIR "@rpath")
 add_dependencies(MetalCL MetalCLCompiler) # loaded at run time
 
+# Stands in for Apple's framework: MetalCL, and the functions that only Apple has.
+add_library(OpenCL SHARED src/native/apple.c)
+target_include_directories(OpenCL PRIVATE vendor/opencl-headers)
+target_compile_options(OpenCL PRIVATE -fvisibility=hidden -Wno-deprecated-declarations)
+target_link_options(OpenCL PRIVATE -Wl,-reexport_library,$<TARGET_FILE:MetalCL>)
+add_dependencies(OpenCL MetalCL)
+set_target_properties(OpenCL PROPERTIES FRAMEWORK TRUE FRAMEWORK_VERSION A MACOSX_FRAMEWORK_IDENTIFIER org.metalsharp.metalcl.opencl
+  MACOSX_FRAMEWORK_SHORT_VERSION_STRING ${PROJECT_VERSION} MACOSX_FRAMEWORK_BUNDLE_VERSION ${PROJECT_VERSION}
+  INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "@loader_path/../../../../lib;@loader_path/../../../")
+
 if(METALCL_TESTS)
   add_executable(mclc tests/host/mclc.cc)
   target_include_directories(mclc PRIVATE ${CORE}/compiler)

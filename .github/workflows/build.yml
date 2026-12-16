@@ -1,0 +1,96 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Libraries (arm64 and x86_64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Name the toolchain
+        run: . scripts/versions.sh && echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - id: cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ env.TOOLCHAIN }}
+
+      - name: Fetch the toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/fetch-toolchain.sh "$RUNNER_TEMP/toolchain"
+
+      - name: Build
+        run: scripts/build.sh "$RUNNER_TEMP/toolchain" build
+
+      - name: Compile kernels (no GPU needed)
+        run: |
+          for f in tests/host/kernels/*.cl; do
+            echo "$f"
+            for arch in arm64 x86_64; do build/$arch/bin/mclc "$f" -cl-std=CL3.0; done
+          done
+
+      - name: Check the libraries
+        run: |
+          for lib in libMetalCL.dylib libMetalCLCompiler.dylib; do
+            test "$(lipo -archs build/universal/$lib)" = "x86_64 arm64"
+            if otool -L build/universal/$lib | grep -q OpenCL.framework; then exit 1; fi
+          done
+          # Only OpenCL's functions, and the two entry points that tools and Wine use.
+          ! nm -gU build/universal/libMetalCL.dylib | awk 'NF == 3 {print $3}' | grep -v -E '^_(cl[A-Z]|mcl_)'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libraries
+          path: build/*/lib/*.dylib
+          if-no-files-found: error
+
+  wine:
+    name: Wine modules
+    needs: core
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: libraries
+          path: build
+
+      - name: Fetch llvm-mingw and Wine's headers
+        run: scripts/fetch-wine-tools.sh "$RUNNER_TEMP/deps" && echo "$RUNNER_TEMP/deps/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          for arch in x86_64 arm64; do
+            scripts/build-wine-module.sh $arch "$RUNNER_TEMP/deps/wine" build/$arch/lib build/wine-$arch
+          done
+
+      - name: Check the modules
+        run: |
+          nm -gU build/wine-x86_64/x86_64-unix/metalcl.so | grep -q ___wine_unix_call_wow64_funcs
+          nm -gU build/wine-arm64/aarch64-unix/metalcl.so | grep -q ___wine_unix_call_wow64_funcs
+          for f in build/wine-*/*-windows/metalcl.dll; do
+            dd if=$f bs=1 skip=64 count=16 2>/dev/null | grep -q 'Wine builtin DLL'
+          done
+
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -e SC1091 scripts/*.sh tests/wine/*.sh
+      - run: python3 -m py_compile tools/gen/*.py tests/cts/*.py tests/bench/*.py
