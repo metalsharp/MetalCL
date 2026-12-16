@@ -35,11 +35,13 @@ if test "${1:-}" = --bottle; then
 else
     WINE=${1:-} PREFIX=${2:-}
     test -n "$WINE" && test -n "$PREFIX" || usage
-    for d in "$WINE/Contents/Resources/wine" "$WINE"; do test -x "$d/bin/wine" && break; done
-    WINE=$d LIB=$d/lib/wine
-    test -x "$WINE/bin/wine" || die "not a Wine: $WINE"
+    BIN=''
+    for d in "$WINE/Contents/Resources/wine" "$WINE" "$WINE/Contents" "$WINE/Contents/Resources/MetalSharp-Wine.app/Contents"; do
+        for b in bin MacOS; do test -x "$d/$b/wine" && test -d "$d/lib/wine" && BIN=$d/$b/wine LIB=$d/lib/wine && break 2; done
+    done
+    test -n "$BIN" || die "not a Wine: $WINE"
     case $WINE in *CrossOver.app*) die "for CrossOver: install-wine.sh --bottle BOTTLE" ;; esac
-    wine() { WINEPREFIX=$PREFIX WINEDEBUG=${WINEDEBUG:--all} "$WINE/bin/wine" "$@"; }
+    wine() { WINEPREFIX=$PREFIX WINEDEBUG=${WINEDEBUG:--all} "$BIN" "$@"; }
     if test -z "$REMOVE" && ! test -d "$PREFIX/drive_c/windows"; then
         echo "Creating the prefix $PREFIX"
         wine wineboot -i >/dev/null 2>&1 || die "wineboot failed"
