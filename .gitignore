@@ -5,3 +5,6 @@
 __pycache__/
 compile_commands.json
 /SHA256SUMS
+
+# Claude Code session files
+.claude/
