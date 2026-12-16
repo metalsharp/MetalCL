@@ -1,0 +1,7 @@
+/build/
+/.cache/
+.DS_Store
+*.dSYM/
+__pycache__/
+compile_commands.json
+/SHA256SUMS
