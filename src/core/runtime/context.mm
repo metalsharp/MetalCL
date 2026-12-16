@@ -1,0 +1,169 @@
+// Contexts, and the memory the GPU may reach.
+#include "objects.h"
+
+using namespace mcl;
+
+_cl_context::~_cl_context() {
+  for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
+}
+
+void _cl_context::track(id<MTLAllocation> a) { [residency addAllocation:a], residency_dirty = true; }
+void _cl_context::untrack(id<MTLAllocation> a) { [residency removeAllocation:a], residency_dirty = true; }
+
+// Staging buffers come in powers of two, and a few are kept.
+id<MTLBuffer> _cl_context::staging(size_t size) {
+  size = std::max<size_t>(size, 4096);
+  size = size <= (64 << 20) ? size_t(1) << (64 - __builtin_clzll(size - 1)) : (size + 0xffff) & ~size_t(0xffff);
+  {
+    std::lock_guard l(pool_lock);
+    auto i = pool.find(size);
+    if (i != pool.end()) {
+      id<MTLBuffer> b = i->second;
+      pool.erase(i), pool_bytes -= size;
+      return b;
+    }
+  }
+  id<MTLBuffer> b = [mtl() newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+  if (b) track(b);
+  return b;
+}
+void _cl_context::recycle(id<MTLBuffer> b) {
+  std::lock_guard l(pool_lock);
+  if (pool_bytes + b.length > (256 << 20)) return untrack(b);
+  pool.insert({b.length, b}), pool_bytes += b.length;
+}
+
+const _cl_context::Svm *_cl_context::findSvm(const void *p) {
+  std::lock_guard l(g_lock);
+  auto i = svm.upper_bound((uintptr_t)p);
+  if (i == svm.begin()) return nullptr;
+  --i;
+  return (uintptr_t)p < i->first + i->second.size ? &i->second : nullptr;
+}
+
+static cl_context makeContext(const cl_context_properties *props, std::vector<cl_device_id> devices,
+                              void(CL_CALLBACK *notify)(const char *, const void *, size_t, void *), void *data, cl_int *err) {
+  auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
+  if (!notify && data) return fail(CL_INVALID_VALUE);
+  std::vector<cl_context_properties> list;
+  std::set<cl_context_properties> seen;
+  for (auto *p = props; p; p += 2) {
+    list.push_back(*p);
+    if (!*p) break;
+    list.push_back(p[1]);
+    if (!seen.insert(*p).second) return fail(CL_INVALID_PROPERTY);
+    if (*p == CL_CONTEXT_PLATFORM) {
+      if (!valid((cl_platform_id)p[1])) return fail(CL_INVALID_PLATFORM);
+    } else if (*p == CL_CONTEXT_INTEROP_USER_SYNC) {
+      if (p[1] != CL_TRUE && p[1] != CL_FALSE) return fail(CL_INVALID_PROPERTY);
+    } else {
+      return fail(CL_INVALID_PROPERTY);
+    }
+  }
+  auto *c = new _cl_context;
+  c->devices = std::move(devices);
+  c->properties = std::move(list);
+  c->notify = notify, c->notify_data = data;
+  @autoreleasepool {
+    auto d = [MTLResidencySetDescriptor new];
+    NSError *e = nil;
+    c->residency = [c->mtl() newResidencySetWithDescriptor:d error:&e];
+    if (!c->residency) return delete c, fail(CL_OUT_OF_RESOURCES);
+    c->track(c->devices[0]->samplers);
+    [c->residency commit];
+  }
+  if (err) *err = CL_SUCCESS;
+  return c;
+}
+
+API cl_context CL_API_CALL clCreateContext(const cl_context_properties *p, cl_uint n, const cl_device_id *d,
+                                           void(CL_CALLBACK *notify)(const char *, const void *, size_t, void *), void *data, cl_int *err) {
+  if (!n || !d) { if (err) *err = CL_INVALID_VALUE; return nullptr; }
+  std::vector<cl_device_id> v;
+  for (cl_uint i = 0; i < n; i++) {
+    if (!valid(d[i])) { if (err) *err = CL_INVALID_DEVICE; return nullptr; }
+    if (std::find(v.begin(), v.end(), d[i]) == v.end()) v.push_back(d[i]);
+  }
+  return makeContext(p, std::move(v), notify, data, err);
+}
+API cl_context CL_API_CALL clCreateContextFromType(const cl_context_properties *p, cl_device_type type,
+                                                   void(CL_CALLBACK *notify)(const char *, const void *, size_t, void *), void *data, cl_int *err) {
+  cl_device_id d;
+  cl_uint n = 0;
+  cl_int e = clGetDeviceIDs(nullptr, type, 1, &d, &n);
+  if (e) { if (err) *err = e; return nullptr; }
+  return makeContext(p, {d}, notify, data, err);
+}
+API cl_int CL_API_CALL clRetainContext(cl_context c) { return retainApi(c, CL_INVALID_CONTEXT); }
+API cl_int CL_API_CALL clReleaseContext(cl_context c) { return releaseApi(c, CL_INVALID_CONTEXT); }
+API cl_int CL_API_CALL clGetContextInfo(cl_context c, cl_context_info p, size_t size, void *value, size_t *ret) {
+  if (!valid(c)) return CL_INVALID_CONTEXT;
+  Info i{size, value, ret};
+  switch (p) {
+  case CL_CONTEXT_REFERENCE_COUNT: return i.put<cl_uint>(c->api_refs);
+  case CL_CONTEXT_NUM_DEVICES: return i.put<cl_uint>(c->devices.size());
+  case CL_CONTEXT_DEVICES: return i.list(c->devices);
+  case CL_CONTEXT_PROPERTIES: return i.list(c->properties);
+  }
+  return CL_INVALID_VALUE;
+}
+API cl_int CL_API_CALL clSetContextDestructorCallback(cl_context c, void(CL_CALLBACK *fn)(cl_context, void *), void *data) {
+  if (!valid(c)) return CL_INVALID_CONTEXT;
+  if (!fn) return CL_INVALID_VALUE;
+  std::lock_guard l(g_lock);
+  c->destructors.push_back({fn, data});
+  return CL_SUCCESS;
+}
+
+// --- Samplers --------------------------------------------------------------------------
+
+static cl_sampler makeSampler(cl_context c, cl_bool norm, cl_addressing_mode a, cl_filter_mode f, std::vector<cl_sampler_properties> list, cl_int *err) {
+  auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
+  if (!valid(c)) return fail(CL_INVALID_CONTEXT);
+  if ((norm != CL_TRUE && norm != CL_FALSE) || a < CL_ADDRESS_NONE || a > CL_ADDRESS_MIRRORED_REPEAT || (f != CL_FILTER_NEAREST && f != CL_FILTER_LINEAR))
+    return fail(CL_INVALID_VALUE);
+  if (!norm && (a == CL_ADDRESS_REPEAT || a == CL_ADDRESS_MIRRORED_REPEAT)) return fail(CL_INVALID_VALUE);
+  auto *s = new _cl_sampler;
+  s->context = Ref<_cl_context>(c);
+  s->normalized = norm, s->addressing = a, s->filter = f;
+  s->properties = std::move(list);
+  static const uint32_t modes[] = {0, 2, 4, 6, 8}; // none, edge, clamp, repeat, mirrored
+  s->bits = modes[a - CL_ADDRESS_NONE] | (norm ? 1 : 0) | (f == CL_FILTER_NEAREST ? 0x10 : 0x20);
+  if (err) *err = CL_SUCCESS;
+  return s;
+}
+API cl_sampler CL_API_CALL clCreateSampler(cl_context c, cl_bool n, cl_addressing_mode a, cl_filter_mode f, cl_int *err) { return makeSampler(c, n, a, f, {}, err); }
+API cl_sampler CL_API_CALL clCreateSamplerWithProperties(cl_context c, const cl_sampler_properties *p, cl_int *err) {
+  cl_bool norm = CL_TRUE;
+  cl_addressing_mode a = CL_ADDRESS_CLAMP;
+  cl_filter_mode f = CL_FILTER_NEAREST;
+  std::vector<cl_sampler_properties> list;
+  std::set<cl_sampler_properties> seen;
+  for (; p; p += 2) {
+    list.push_back(*p);
+    if (!*p) break;
+    list.push_back(p[1]);
+    bool ok = seen.insert(*p).second;
+    if (*p == CL_SAMPLER_NORMALIZED_COORDS) norm = p[1];
+    else if (*p == CL_SAMPLER_ADDRESSING_MODE) a = p[1];
+    else if (*p == CL_SAMPLER_FILTER_MODE) f = p[1];
+    else ok = false;
+    if (!ok) { if (err) *err = CL_INVALID_VALUE; return nullptr; }
+  }
+  return makeSampler(c, norm, a, f, std::move(list), err);
+}
+API cl_int CL_API_CALL clRetainSampler(cl_sampler s) { return retainApi(s, CL_INVALID_SAMPLER); }
+API cl_int CL_API_CALL clReleaseSampler(cl_sampler s) { return releaseApi(s, CL_INVALID_SAMPLER); }
+API cl_int CL_API_CALL clGetSamplerInfo(cl_sampler s, cl_sampler_info p, size_t size, void *value, size_t *ret) {
+  if (!valid(s)) return CL_INVALID_SAMPLER;
+  Info i{size, value, ret};
+  switch (p) {
+  case CL_SAMPLER_REFERENCE_COUNT: return i.put<cl_uint>(s->api_refs);
+  case CL_SAMPLER_CONTEXT: return i.put<cl_context>(s->context.get());
+  case CL_SAMPLER_NORMALIZED_COORDS: return i.put(s->normalized);
+  case CL_SAMPLER_ADDRESSING_MODE: return i.put(s->addressing);
+  case CL_SAMPLER_FILTER_MODE: return i.put(s->filter);
+  case CL_SAMPLER_PROPERTIES: return i.list(s->properties);
+  }
+  return CL_INVALID_VALUE;
+}

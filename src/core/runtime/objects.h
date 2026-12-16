@@ -1,0 +1,365 @@
+// The runtime's objects. A handle is a pointer to one of these, whose first word is the ICD
+// dispatch table. One lock, g_lock, guards queue and event state, and is held while commands
+// are encoded and completed; compilation and the application's callbacks run outside it.
+#pragma once
+#define CL_TARGET_OPENCL_VERSION 310
+#define CL_USE_DEPRECATED_OPENCL_1_0_APIS
+#define CL_USE_DEPRECATED_OPENCL_1_1_APIS
+#define CL_USE_DEPRECATED_OPENCL_1_2_APIS
+#define CL_USE_DEPRECATED_OPENCL_2_0_APIS
+#define CL_USE_DEPRECATED_OPENCL_2_1_APIS
+#define CL_USE_DEPRECATED_OPENCL_2_2_APIS
+#include <CL/cl.h>
+#include <CL/cl_ext.h>
+#include <CL/cl_icd.h>
+#import <Metal/Metal.h>
+#include "../compiler/abi.h"
+#include "../compiler/compiler.h"
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#define API extern "C" __attribute__((visibility("default")))
+
+namespace mcl {
+
+extern const void *g_dispatch;  // what new objects start with; the Wine client sets its own
+extern std::mutex g_lock;
+extern std::condition_variable g_changed; // an event completed
+
+enum class Magic : uint32_t {
+  Platform = 0x4d434c50, Device = 0x4d434c44, Context = 0x4d434c43, Queue = 0x4d434c51, Mem = 0x4d434c4d,
+  Sampler = 0x4d434c53, Program = 0x4d434c47, Kernel = 0x4d434c4b, Event = 0x4d434c45, Dead = 0xdeadc1c1
+};
+
+template <Magic M> struct Object {
+  const void *dispatch = g_dispatch;
+  Magic magic = M;
+  std::atomic<int32_t> refs{1};     // all references
+  std::atomic<cl_uint> api_refs{1}; // what the application holds, and sees
+};
+
+template <class T> bool valid(T *o) { return o && o->magic == T::kMagic; }
+
+// Internal references. An object is destroyed when the last of either kind goes.
+template <class T> T *ref(T *o) { if (o) o->refs++; return o; }
+template <class T> void unref(T *o) {
+  if (o && --o->refs == 0) {
+    o->magic = Magic::Dead;
+    delete o;
+  }
+}
+template <class T> class Ref {
+  T *p = nullptr;
+public:
+  Ref() = default;
+  explicit Ref(T *o) : p(ref(o)) {}
+  Ref(const Ref &r) : p(ref(r.p)) {}
+  Ref(Ref &&r) noexcept : p(std::exchange(r.p, nullptr)) {}
+  Ref &operator=(Ref r) noexcept { std::swap(p, r.p); return *this; }
+  ~Ref() { unref(p); }
+  static Ref adopt(T *o) { Ref r; r.p = o; return r; }
+  T *get() const { return p; }
+  T *operator->() const { return p; }
+  explicit operator bool() const { return p; }
+};
+// clRetain*, clRelease*.
+template <class T> cl_int retainApi(T *o, cl_int bad) { if (!valid(o)) return bad; o->api_refs++; o->refs++; return CL_SUCCESS; }
+template <class T> cl_int releaseApi(T *o, cl_int bad) { if (!valid(o) || !o->api_refs) return bad; o->api_refs--; unref(o); return CL_SUCCESS; }
+
+// clGet*Info results.
+struct Info {
+  size_t size;
+  void *value;
+  size_t *ret;
+  cl_int bytes(const void *p, size_t n) {
+    if (value) {
+      if (size < n) return CL_INVALID_VALUE;
+      if (n) memcpy(value, p, n);
+    }
+    if (ret) *ret = n;
+    return CL_SUCCESS;
+  }
+  template <class T> cl_int put(const T &v) { return bytes(&v, sizeof v); }
+  cl_int put(const char *s) { return bytes(s, strlen(s) + 1); }
+  cl_int put(const std::string &s) { return bytes(s.c_str(), s.size() + 1); }
+  template <class T> cl_int list(const std::vector<T> &v) { return bytes(v.data(), v.size() * sizeof(T)); }
+};
+
+struct Queue;
+struct Batch;
+bool logging();
+void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+uint64_t now(); // nanoseconds, the clock of profiling results
+
+} // namespace mcl
+
+struct _cl_platform_id : mcl::Object<mcl::Magic::Platform> {
+  static constexpr auto kMagic = mcl::Magic::Platform;
+  std::vector<cl_device_id> devices;
+};
+
+struct _cl_device_id : mcl::Object<mcl::Magic::Device> {
+  static constexpr auto kMagic = mcl::Magic::Device;
+  cl_platform_id platform = nullptr;
+  id<MTLDevice> mtl;
+  std::string name;
+  bool default_device = false;
+  size_t max_wg = 1024, local_mem = 32768;
+  cl_ulong max_alloc = 0, global_mem = 0;
+  cl_uint units = 8, clock = 1000;
+  size_t linear_align = 16, max_2d = 16384, max_3d = 2048, max_layers = 2048, max_texels = 0;
+  id<MTLBuffer> samplers;                   // table of sampler resource IDs
+  std::vector<id<MTLSamplerState>> sampler_states;
+  id<MTLComputePipelineState> fill; // clEnqueueFillBuffer
+  std::once_flag fill_once;
+};
+
+struct _cl_context : mcl::Object<mcl::Magic::Context> {
+  static constexpr auto kMagic = mcl::Magic::Context;
+  std::vector<cl_device_id> devices;
+  std::vector<cl_context_properties> properties;
+  void(CL_CALLBACK *notify)(const char *, const void *, size_t, void *) = nullptr;
+  void *notify_data = nullptr;
+  std::vector<std::pair<void(CL_CALLBACK *)(cl_context, void *), void *>> destructors;
+  // Every allocation the GPU may reach through a pointer. Attached to all queues.
+  id<MTLResidencySet> residency;
+  std::atomic<bool> residency_dirty{false};
+  std::mutex pool_lock;
+  std::multimap<size_t, id<MTLBuffer>> pool; // staging
+  size_t pool_bytes = 0;
+  struct Svm { id<MTLBuffer> buffer; void *base; size_t size; cl_svm_mem_flags flags; };
+  std::map<uintptr_t, Svm> svm; // by address, under g_lock
+
+  ~_cl_context();
+  id<MTLDevice> mtl() const { return devices[0]->mtl; }
+  void track(id<MTLAllocation> a);
+  void untrack(id<MTLAllocation> a);
+  id<MTLBuffer> staging(size_t size); // shared memory, recycled
+  void recycle(id<MTLBuffer> b);
+  const Svm *findSvm(const void *p);
+};
+
+namespace mcl {
+struct Mapping {
+  void *ptr;
+  size_t origin[3], region[3];
+  size_t offset, size;
+  cl_map_flags flags;
+  id<MTLBuffer> staging; // images
+  size_t row_pitch, slice_pitch;
+};
+} // namespace mcl
+
+struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
+  static constexpr auto kMagic = mcl::Magic::Mem;
+  mcl::Ref<_cl_context> context;
+  cl_mem_object_type type = CL_MEM_OBJECT_BUFFER;
+  cl_mem_flags flags = 0;
+  size_t size = 0;
+  void *host_ptr = nullptr;
+  std::vector<cl_mem_properties> properties;
+  std::vector<std::pair<void(CL_CALLBACK *)(cl_mem, void *), void *>> destructors;
+  std::vector<mcl::Mapping> maps; // under g_lock
+
+  // Buffers: a view of `buffer`, possibly another object's.
+  id<MTLBuffer> buffer;
+  size_t offset = 0;      // in `buffer`
+  size_t origin = 0;      // in the parent, for sub-buffers
+  mcl::Ref<_cl_mem> parent; // sub-buffer, or image made from a buffer
+  bool shadow = false;    // CL_MEM_USE_HOST_PTR memory the GPU cannot reach: copied on map
+  bool owns = false;
+  void *svm = nullptr;
+
+  // Images.
+  id<MTLTexture> texture;
+  cl_image_format format{};
+  cl_image_desc desc{};
+  size_t pixel = 0, row_pitch = 0, slice_pitch = 0;
+  id<MTLBuffer> descriptor; // mcl::ImageDescriptor
+
+  ~_cl_mem();
+  bool isImage() const { return type != CL_MEM_OBJECT_BUFFER && type != CL_MEM_OBJECT_PIPE; }
+  uint8_t *contents() const { return (uint8_t *)buffer.contents + offset; }
+  uint64_t address() const { return buffer.gpuAddress + offset; }
+};
+
+struct _cl_sampler : mcl::Object<mcl::Magic::Sampler> {
+  static constexpr auto kMagic = mcl::Magic::Sampler;
+  mcl::Ref<_cl_context> context;
+  cl_bool normalized = CL_TRUE;
+  cl_addressing_mode addressing = CL_ADDRESS_CLAMP;
+  cl_filter_mode filter = CL_FILTER_NEAREST;
+  std::vector<cl_sampler_properties> properties;
+  uint32_t bits = 0; // the CLK_* literal
+};
+
+namespace mcl {
+// A built program, shared by the kernels made from it: rebuilding does not affect them.
+struct Executable {
+  Program program;
+  id<MTLLibrary> library;
+  id<MTLBuffer> globals;
+  mcl::Ref<_cl_context> context;
+  std::mutex lock;
+  std::map<std::string, id<MTLComputePipelineState>> pipelines;
+  ~Executable();
+};
+} // namespace mcl
+
+struct _cl_program : mcl::Object<mcl::Magic::Program> {
+  static constexpr auto kMagic = mcl::Magic::Program;
+  mcl::Ref<_cl_context> context;
+  std::string source, il;
+  bool from_binary = false;
+  std::atomic<cl_build_status> status{CL_BUILD_NONE};
+  cl_program_binary_type binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
+  std::string options, log, bitcode;
+  std::map<uint32_t, uint64_t> spec_constants;
+  std::shared_ptr<mcl::Executable> exe;
+  std::atomic<int> kernels{0}; // attached; a program with kernels cannot be rebuilt
+  std::mutex lock;             // builds
+};
+
+namespace mcl {
+struct ArgValue {
+  bool set = false;
+  std::vector<uint8_t> pod;
+  Ref<_cl_mem> mem;
+  Ref<_cl_sampler> sampler;
+  size_t local = 0;
+  uint64_t address = 0; // SVM or NULL
+};
+} // namespace mcl
+
+struct _cl_kernel : mcl::Object<mcl::Magic::Kernel> {
+  static constexpr auto kMagic = mcl::Magic::Kernel;
+  mcl::Ref<_cl_program> program;
+  std::shared_ptr<mcl::Executable> exe;
+  const mcl::KernelInfo *info = nullptr;
+  id<MTLComputePipelineState> pipeline;
+  std::vector<mcl::ArgValue> args;
+  std::vector<void *> svm_ptrs;
+  std::mutex lock;
+  ~_cl_kernel() { if (program) program->kernels--; }
+};
+
+// An event is also the command it stands for.
+struct _cl_event : mcl::Object<mcl::Magic::Event> {
+  static constexpr auto kMagic = mcl::Magic::Event;
+  mcl::Ref<_cl_context> context;
+  mcl::Ref<_cl_command_queue> queue;
+  cl_command_type type = 0;
+  std::atomic<cl_int> status{CL_QUEUED};
+  uint64_t t_queued = 0, t_submit = 0, t_start = 0, t_end = 0;
+  struct Callback { cl_int state; void(CL_CALLBACK *fn)(cl_event, cl_int, void *); void *data; };
+  std::vector<Callback> callbacks;
+
+  // The command. encode() adds its GPU work to the queue's open command buffer; finish()
+  // runs on the host when the GPU has done it. Either may be empty. If nothing is ahead of
+  // the command, direct() replaces both: the CPU does the work at once.
+  std::function<void()> direct;
+  std::function<cl_int(mcl::Queue &)> encode;
+  std::function<void()> finish;
+  std::vector<mcl::Ref<_cl_event>> deps;      // must be ahead of this one on the GPU
+  std::vector<mcl::Ref<_cl_event>> host_deps; // must have completed
+  bool hold = false;                          // later commands wait for finish()
+  bool encoded = false;
+  std::shared_ptr<mcl::Batch> batch;
+  std::vector<mcl::Ref<_cl_mem>> mems;
+  std::vector<std::shared_ptr<void>> keep;
+  const void *host_dst = nullptr, *host_src = nullptr; // application memory written or read
+  size_t host_size = 0;
+  bool done() const { return status <= CL_COMPLETE; }
+};
+
+namespace mcl {
+
+// One Metal command buffer and the commands in it.
+struct Batch {
+  id<MTLCommandBuffer> cb;
+  std::vector<Ref<_cl_event>> commands;
+  uint64_t value = 0; // of the queue's timeline, when done
+  bool committed = false, completed = false;
+};
+
+struct Queue {
+  id<MTLCommandQueue> mtl;
+  id<MTLSharedEvent> timeline;
+  id<MTLFence> fence;
+  uint64_t value = 0;
+  std::shared_ptr<Batch> open;
+  std::deque<std::shared_ptr<Batch>> in_flight;
+  std::deque<Ref<_cl_event>> waiting; // not encoded yet
+  Ref<_cl_event> barrier;             // out of order: what later commands wait for
+  Ref<_cl_event> holding;
+  id<MTLComputeCommandEncoder> compute;
+  id<MTLBlitCommandEncoder> blit;
+  int encoded = 0;
+
+  id<MTLComputeCommandEncoder> computeEncoder();
+  id<MTLBlitCommandEncoder> blitEncoder();
+  void endEncoding();
+};
+
+} // namespace mcl
+
+struct _cl_command_queue : mcl::Object<mcl::Magic::Queue>, mcl::Queue {
+  static constexpr auto kMagic = mcl::Magic::Queue;
+  mcl::Ref<_cl_context> context;
+  cl_device_id device = nullptr;
+  cl_command_queue_properties props = 0;
+  cl_uint queue_size = 0;
+  std::vector<cl_queue_properties> properties;
+  bool inOrder() const { return !(props & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE); }
+  bool profiling() const { return props & CL_QUEUE_PROFILING_ENABLE; }
+  ~_cl_command_queue();
+};
+
+namespace mcl {
+
+using Event = Ref<_cl_event>;
+
+// queue.mm
+cl_int checkWaitList(cl_context ctx, cl_uint n, const cl_event *list);
+Event newCommand(cl_command_queue q, cl_command_type type);
+// Queues a command. `out` receives an application reference. Block::Taken waits until the
+// command no longer needs the application's memory, Block::Done until it has completed.
+enum class Block { No, Taken, Done };
+cl_int submit(const Event &cmd, cl_uint n, const cl_event *list, cl_event *out, Block block = Block::No);
+void flush(cl_command_queue q);
+cl_int wait(const Event &e);
+void finishQueue(cl_command_queue q);
+void complete(cl_event e, cl_int status); // user events
+bool idle(cl_command_queue q);
+
+// program.mm
+id<MTLComputePipelineState> pipelineFor(cl_kernel k, std::string &err);
+cl_int enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const size_t *offset, const size_t *global, const size_t *local,
+                     cl_uint n, const cl_event *list, cl_event *ev, cl_command_type type);
+void printResults(const Program &p, const uint32_t *words, uint32_t count);
+
+// device.mm
+cl_platform_id platform();
+extern const char kDeviceExtensions[], kPlatformExtensions[];
+
+// memory.mm
+cl_int checkMemFlags(cl_mem_flags &f, const void *host_ptr);
+void hostCopy(uint8_t *dst, size_t dr, size_t ds, const uint8_t *src, size_t sr, size_t ss, const size_t region[3]);
+
+// image.mm
+MTLPixelFormat pixelFormat(const cl_image_format &f, size_t *pixel);
+cl_int unmapImage(cl_command_queue q, cl_mem m, const Mapping &map, cl_uint n, const cl_event *list, cl_event *ev);
+
+const void *extensionAddress(const char *name);
+
+} // namespace mcl

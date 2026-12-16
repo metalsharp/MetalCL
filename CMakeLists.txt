@@ -1,0 +1,105 @@
+cmake_minimum_required(VERSION 3.25)
+project(MetalCL VERSION 0.1.0 LANGUAGES C CXX OBJCXX ASM)
+
+# One architecture per build directory: -DCMAKE_OSX_ARCHITECTURES=arm64 or x86_64, with
+# -DMETALCL_LLVM pointing at LLVM and Clang 23 for that architecture. scripts/build.sh
+# builds both and joins them.
+set(METALCL_LLVM "" CACHE PATH "LLVM, Clang and SPIRV-LLVM-Translator 23 for the target architecture")
+set(METALCL_LLVM_TOOLS "${METALCL_LLVM}" CACHE PATH "The same for this machine, to build the kernel library")
+option(METALCL_TESTS "Build the tests" ON)
+
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 15.0)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_OBJCXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(LLVM REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/llvm NO_DEFAULT_PATH)
+find_package(Clang REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/clang NO_DEFAULT_PATH)
+
+if(NOT LLVM_VERSION_MAJOR EQUAL 23)
+  message(FATAL_ERROR "MetalCL needs LLVM 23 (found ${LLVM_PACKAGE_VERSION}): earlier ones do not know OpenCL C 3.1")
+endif()
+
+set(CORE ${CMAKE_SOURCE_DIR}/src/core)
+set(GEN ${CMAKE_BINARY_DIR}/gen)
+file(MAKE_DIRECTORY ${GEN})
+
+# --- Kernel library ---------------------------------------------------------------------
+file(GLOB_RECURSE KERNELLIB_SOURCES CONFIGURE_DEPENDS ${CORE}/kernellib/* vendor/libclc/*.cl vendor/libclc/*.inc vendor/libclc/*.h)
+add_custom_command(
+  OUTPUT ${GEN}/kernellib.bc
+  COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/gen/build_kernellib.py --llvm ${METALCL_LLVM_TOOLS} --out ${GEN}/kernellib.bc
+  DEPENDS ${KERNELLIB_SOURCES} tools/gen/build_kernellib.py tools/gen/gen_kernellib.py
+  COMMENT "Building the kernel library" VERBATIM)
+
+file(WRITE ${GEN}/embed.S.in "
+.const
+.globl _mcl_kernel_library, _mcl_kernel_library_size, _mcl_opencl_c_base_h, _mcl_opencl_c_base_h_size
+.private_extern _mcl_kernel_library, _mcl_kernel_library_size, _mcl_opencl_c_base_h, _mcl_opencl_c_base_h_size
+.p2align 4
+_mcl_kernel_library: .incbin \"${GEN}/kernellib.bc\"
+1: .p2align 2
+_mcl_kernel_library_size: .long 1b - _mcl_kernel_library
+_mcl_opencl_c_base_h: .incbin \"${METALCL_LLVM}/lib/clang/23/include/opencl-c-base.h\"
+2: .byte 0
+.p2align 2
+_mcl_opencl_c_base_h_size: .long 2b - _mcl_opencl_c_base_h
+")
+configure_file(${GEN}/embed.S.in ${GEN}/embed.S COPYONLY)
+set_source_files_properties(${GEN}/embed.S PROPERTIES OBJECT_DEPENDS ${GEN}/kernellib.bc)
+
+# --- Compiler library -------------------------------------------------------------------
+set(LLDG vendor/llvm-downgrade)
+add_library(downgrade OBJECT
+  ${LLDG}/src/BitcodeWriter140.cpp ${LLDG}/src/ModuleRewriter140.cpp ${LLDG}/src/ValueEnumerator140.cpp
+  ${LLDG}/src/HostLowering.cpp ${LLDG}/src/PointerRewriter.cpp ${LLDG}/common/legacy_opts.cpp)
+target_include_directories(downgrade BEFORE PUBLIC ${LLDG}/include ${LLDG}/common ${LLDG}/src)
+target_compile_options(downgrade PRIVATE -include ${CMAKE_SOURCE_DIR}/${LLDG}/common/LegacyOpts.h -w)
+
+add_library(MetalCLCompiler SHARED
+  ${CORE}/compiler/compiler.cc ${CORE}/compiler/options.cc ${CORE}/compiler/frontend.cc ${CORE}/compiler/air_lower.cc
+  ${CORE}/compiler/air_ops.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
+set_source_files_properties(${CORE}/compiler/metallib.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/${LLDG}/include;-I${CMAKE_SOURCE_DIR}/${LLDG}/common")
+target_compile_definitions(MetalCLCompiler PRIVATE METALCL_VERSION="${PROJECT_VERSION}" METALCL_BUILD_ID=__DATE__\ __TIME__)
+foreach(t downgrade MetalCLCompiler)
+  target_include_directories(${t} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+  target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti -fexceptions>)
+endforeach()
+llvm_map_components_to_libnames(LLVM_LIBS passes linker bitreader bitwriter irreader core support ipo instcombine scalaropts transformutils analysis demangle)
+target_link_libraries(MetalCLCompiler PRIVATE downgrade ${METALCL_LLVM}/lib/libLLVMSPIRVLib.a clangCodeGen clangFrontend clangBasic ${LLVM_LIBS})
+target_link_options(MetalCLCompiler PRIVATE -Wl,-dead_strip -Wl,-exported_symbol,_mcl_compiler_create)
+set_target_properties(MetalCLCompiler PROPERTIES INSTALL_NAME_DIR "@rpath")
+
+# --- Runtime ----------------------------------------------------------------------------
+set(RT ${CORE}/runtime)
+set(RUNTIME ${RT}/api.mm ${RT}/device.mm ${RT}/context.mm ${RT}/queue.mm ${RT}/memory.mm ${RT}/image.mm ${RT}/program.mm ${RT}/printf.cc ${RT}/cache.cc)
+add_custom_command(
+  OUTPUT ${GEN}/dispatch.inc
+  COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/gen/gen_dispatch.py ${CMAKE_SOURCE_DIR}/vendor/opencl-headers/CL/cl_icd.h ${RUNTIME} > ${GEN}/dispatch.inc
+  DEPENDS tools/gen/gen_dispatch.py ${RUNTIME} VERBATIM)
+add_library(MetalCL SHARED ${RUNTIME} ${GEN}/dispatch.inc)
+target_include_directories(MetalCL PRIVATE ${GEN} vendor/opencl-headers vendor/spirv-headers)
+target_compile_definitions(MetalCL PRIVATE METALCL_VERSION="${PROJECT_VERSION}")
+target_compile_options(MetalCL PRIVATE -fobjc-arc -Wall -Wno-unguarded-availability-new -Wno-deprecated-declarations)
+target_link_libraries(MetalCL PRIVATE "-framework Metal" "-framework Foundation" "-framework IOKit" "-framework CoreFoundation")
+target_link_options(MetalCL PRIVATE -Wl,-dead_strip)
+set_target_properties(MetalCL PROPERTIES INSTALL_NAME_DIR "@rpath")
+add_dependencies(MetalCL MetalCLCompiler) # loaded at run time
+
+if(METALCL_TESTS)
+  add_executable(mclc tests/host/mclc.cc)
+  target_include_directories(mclc PRIVATE ${CORE}/compiler)
+  target_link_libraries(mclc PRIVATE MetalCLCompiler)
+endif()

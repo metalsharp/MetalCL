@@ -1,0 +1,328 @@
+// The platform and its devices.
+#include "objects.h"
+#include "spirv.h"
+#import <IOKit/IOKitLib.h>
+#include <array>
+
+namespace mcl {
+
+const void *g_dispatch = nullptr; // set by api.mm before anything else runs
+
+// Kept in step with the compiler's own list (compiler/frontend.cc).
+const char kDeviceExtensions[] =
+    "cl_khr_byte_addressable_store cl_khr_global_int32_base_atomics cl_khr_global_int32_extended_atomics "
+    "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_3d_image_writes "
+    "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_create_command_queue cl_khr_il_program "
+    "cl_khr_device_uuid cl_khr_extended_bit_ops cl_khr_extended_versioning cl_khr_integer_dot_product "
+    "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroups cl_khr_subgroup_ballot "
+    "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
+    "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
+    "cl_khr_suggested_local_work_size cl_khr_icd cl_ext_float_atomics cles_khr_int64";
+const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
+                                   "cl_khr_il_program cl_khr_suggested_local_work_size";
+
+cl_int spirvInfo(cl_device_info q, Info &i);
+
+static std::vector<cl_name_version> extensionList(const char *s) {
+  std::vector<cl_name_version> v;
+  std::string all(s);
+  for (size_t i = 0; i < all.size();) {
+    size_t j = std::min(all.find(' ', i), all.size());
+    cl_name_version n{};
+    strlcpy(n.name, all.substr(i, j - i).c_str(), sizeof n.name);
+    n.version = !strcmp(n.name, "cl_khr_integer_dot_product") ? CL_MAKE_VERSION(2, 0, 0) : CL_MAKE_VERSION(1, 0, 0);
+    v.push_back(n);
+    i = j + 1;
+  }
+  return v;
+}
+
+// --- Discovery -------------------------------------------------------------------------
+
+static id<MTLSamplerState> makeSampler(id<MTLDevice> d, unsigned mode, bool opaque) {
+  auto s = [MTLSamplerDescriptor new];
+  s.minFilter = s.magFilter = MTLSamplerMinMagFilterLinear;
+  static const MTLSamplerAddressMode modes[] = {MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeClampToEdge,
+                                                MTLSamplerAddressModeClampToBorderColor, MTLSamplerAddressModeRepeat,
+                                                MTLSamplerAddressModeMirrorRepeat};
+  s.sAddressMode = s.tAddressMode = s.rAddressMode = modes[mode];
+  s.borderColor = opaque ? MTLSamplerBorderColorOpaqueBlack : MTLSamplerBorderColorTransparentBlack;
+  s.supportArgumentBuffers = YES;
+  return [d newSamplerStateWithDescriptor:s];
+}
+
+cl_platform_id platform() {
+  static cl_platform_id p = [] {
+    auto *p = new _cl_platform_id;
+    @autoreleasepool {
+      NSMutableArray<id<MTLDevice>> *all = [MTLCopyAllDevices() mutableCopy];
+      id<MTLDevice> first = MTLCreateSystemDefaultDevice();
+      if (first && ![all containsObject:first]) [all insertObject:first atIndex:0];
+      for (id<MTLDevice> m in all) {
+        // Buffers by address, and bindless textures, need Metal 3 and a unified GPU.
+        if (![m supportsFamily:MTLGPUFamilyApple7] || ![m supportsFamily:MTLGPUFamilyMetal3]) continue;
+        auto *d = new _cl_device_id;
+        d->platform = p;
+        d->mtl = m;
+        d->name = m.name.UTF8String;
+        d->default_device = m.registryID == first.registryID;
+        d->max_alloc = m.maxBufferLength;
+        d->global_mem = m.recommendedMaxWorkingSetSize;
+        d->local_mem = m.maxThreadgroupMemoryLength;
+        d->max_wg = std::min<size_t>(m.maxThreadsPerThreadgroup.width, 1024);
+        d->linear_align = 16;
+        for (MTLPixelFormat f : {MTLPixelFormatR8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA32Float, MTLPixelFormatRG16Float})
+          d->linear_align = std::max<size_t>(d->linear_align, [m minimumLinearTextureAlignmentForPixelFormat:f]);
+        d->max_texels = 1ull << 28;
+        int n = 0;
+        // The GPU core count is in the I/O registry; performance cores would be a poor guess.
+        io_registry_entry_t e = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(m.registryID));
+        if (e) {
+          if (CFTypeRef v = IORegistryEntrySearchCFProperty(e, kIOServicePlane, CFSTR("gpu-core-count"), nullptr,
+                                                            kIORegistryIterateRecursively | kIORegistryIterateParents)) {
+            if (CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+            CFRelease(v);
+          }
+          IOObjectRelease(e);
+        }
+        d->units = n > 0 ? n : 8;
+        d->samplers = [m newBufferWithLength:10 * sizeof(uint64_t) options:MTLResourceStorageModeShared];
+        for (int i = 0; i < 10; i++) {
+          id<MTLSamplerState> s = makeSampler(m, i % 5, i >= 5);
+          d->sampler_states.push_back(s);
+          MTLResourceID r = s.gpuResourceID;
+          memcpy((uint8_t *)d->samplers.contents + i * 8, &r, 8);
+        }
+        p->devices.insert(d->default_device ? p->devices.begin() : p->devices.end(), d);
+      }
+    }
+    return p;
+  }();
+  return p;
+}
+
+} // namespace mcl
+
+using namespace mcl;
+
+API cl_int CL_API_CALL clGetPlatformIDs(cl_uint n, cl_platform_id *out, cl_uint *count) {
+  if ((!n && out) || (!out && !count)) return CL_INVALID_VALUE;
+  if (out) *out = platform();
+  if (count) *count = 1;
+  return CL_SUCCESS;
+}
+API cl_int CL_API_CALL clIcdGetPlatformIDsKHR(cl_uint n, cl_platform_id *out, cl_uint *count) { return clGetPlatformIDs(n, out, count); }
+
+API cl_int CL_API_CALL clGetPlatformInfo(cl_platform_id p, cl_platform_info q, size_t size, void *value, size_t *ret) {
+  if (p && !valid(p)) return CL_INVALID_PLATFORM;
+  Info i{size, value, ret};
+  switch (q) {
+  case CL_PLATFORM_PROFILE: return i.put("FULL_PROFILE");
+  case CL_PLATFORM_VERSION: return i.put("OpenCL 3.1 MetalCL " METALCL_VERSION);
+  case CL_PLATFORM_NUMERIC_VERSION: return i.put<cl_version>(CL_MAKE_VERSION(3, 1, 0));
+  case CL_PLATFORM_NAME: return i.put("MetalCL");
+  case CL_PLATFORM_VENDOR: return i.put("MetalSharp");
+  case CL_PLATFORM_EXTENSIONS: return i.put(kPlatformExtensions);
+  case CL_PLATFORM_EXTENSIONS_WITH_VERSION: return i.list(extensionList(kPlatformExtensions));
+  case CL_PLATFORM_ICD_SUFFIX_KHR: return i.put("MCL");
+  case CL_PLATFORM_HOST_TIMER_RESOLUTION: return i.put<cl_ulong>(42);
+  }
+  return CL_INVALID_VALUE;
+}
+
+API cl_int CL_API_CALL clGetDeviceIDs(cl_platform_id p, cl_device_type type, cl_uint n, cl_device_id *out, cl_uint *count) {
+  if (p && !valid(p)) return CL_INVALID_PLATFORM;
+  const cl_device_type known = CL_DEVICE_TYPE_DEFAULT | CL_DEVICE_TYPE_CPU | CL_DEVICE_TYPE_GPU | CL_DEVICE_TYPE_ACCELERATOR | CL_DEVICE_TYPE_CUSTOM;
+  if (type != CL_DEVICE_TYPE_ALL && (!type || type & ~known)) return CL_INVALID_DEVICE_TYPE;
+  if ((!n && out) || (!out && !count)) return CL_INVALID_VALUE;
+  std::vector<cl_device_id> v;
+  for (cl_device_id d : platform()->devices)
+    if (type == CL_DEVICE_TYPE_ALL || type & CL_DEVICE_TYPE_GPU || (type & CL_DEVICE_TYPE_DEFAULT && d->default_device)) v.push_back(d);
+  if (count) *count = v.size();
+  if (v.empty()) return CL_DEVICE_NOT_FOUND;
+  if (out) std::copy_n(v.begin(), std::min<size_t>(n, v.size()), out);
+  return CL_SUCCESS;
+}
+
+API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t size, void *value, size_t *ret) {
+  if (!valid(d)) return CL_INVALID_DEVICE;
+  Info i{size, value, ret};
+  auto u = [&](cl_uint v) { return i.put(v); };
+  auto b = [&](bool v) { return i.put<cl_bool>(v); };
+  auto z = [&](size_t v) { return i.put(v); };
+  auto l = [&](cl_ulong v) { return i.put(v); };
+  auto versions = [&](std::initializer_list<cl_name_version> v) { return i.list(std::vector<cl_name_version>(v)); };
+  switch (q) {
+  case CL_DEVICE_TYPE: return l(CL_DEVICE_TYPE_GPU | (d->default_device ? CL_DEVICE_TYPE_DEFAULT : 0));
+  case CL_DEVICE_VENDOR_ID: return u(0x106b);
+  case CL_DEVICE_MAX_COMPUTE_UNITS: return u(d->units);
+  case CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS: return u(3);
+  case CL_DEVICE_MAX_WORK_ITEM_SIZES: return i.put(std::array<size_t, 3>{d->max_wg, d->max_wg, d->max_wg});
+  case CL_DEVICE_MAX_WORK_GROUP_SIZE: return z(d->max_wg);
+  case CL_DEVICE_PREFERRED_VECTOR_WIDTH_CHAR: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_SHORT: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_INT:
+  case CL_DEVICE_PREFERRED_VECTOR_WIDTH_LONG: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_FLOAT: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_HALF:
+  case CL_DEVICE_NATIVE_VECTOR_WIDTH_CHAR: case CL_DEVICE_NATIVE_VECTOR_WIDTH_SHORT: case CL_DEVICE_NATIVE_VECTOR_WIDTH_INT:
+  case CL_DEVICE_NATIVE_VECTOR_WIDTH_LONG: case CL_DEVICE_NATIVE_VECTOR_WIDTH_FLOAT: case CL_DEVICE_NATIVE_VECTOR_WIDTH_HALF: return u(1);
+  case CL_DEVICE_PREFERRED_VECTOR_WIDTH_DOUBLE: case CL_DEVICE_NATIVE_VECTOR_WIDTH_DOUBLE: return u(0);
+  case CL_DEVICE_MAX_CLOCK_FREQUENCY: return u(d->clock);
+  case CL_DEVICE_ADDRESS_BITS: return u(64);
+  case CL_DEVICE_MAX_MEM_ALLOC_SIZE: return l(d->max_alloc);
+  case CL_DEVICE_IMAGE_SUPPORT: return b(true);
+  case CL_DEVICE_MAX_READ_IMAGE_ARGS: return u(128);
+  case CL_DEVICE_MAX_WRITE_IMAGE_ARGS: return u(64);
+  case CL_DEVICE_MAX_READ_WRITE_IMAGE_ARGS: return u(64);
+  case CL_DEVICE_IMAGE2D_MAX_WIDTH: case CL_DEVICE_IMAGE2D_MAX_HEIGHT: return z(d->max_2d);
+  case CL_DEVICE_IMAGE3D_MAX_WIDTH: case CL_DEVICE_IMAGE3D_MAX_HEIGHT: case CL_DEVICE_IMAGE3D_MAX_DEPTH: return z(d->max_3d);
+  case CL_DEVICE_IMAGE_MAX_BUFFER_SIZE: return z(d->max_texels);
+  case CL_DEVICE_IMAGE_MAX_ARRAY_SIZE: return z(d->max_layers);
+  case CL_DEVICE_MAX_SAMPLERS: return u(16);
+  case CL_DEVICE_IMAGE_PITCH_ALIGNMENT: case CL_DEVICE_IMAGE_BASE_ADDRESS_ALIGNMENT: return u(d->linear_align);
+  case CL_DEVICE_MAX_PARAMETER_SIZE: return z(3968); // the root buffer fits setBytes
+  case CL_DEVICE_MEM_BASE_ADDR_ALIGN: return u(std::max<size_t>(1024, d->linear_align * 8));
+  case CL_DEVICE_MIN_DATA_TYPE_ALIGN_SIZE: return u(128);
+  case CL_DEVICE_SINGLE_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_FMA);
+  case CL_DEVICE_HALF_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_DENORM | CL_FP_FMA);
+  case CL_DEVICE_DOUBLE_FP_CONFIG: return l(0);
+  case CL_DEVICE_GLOBAL_MEM_CACHE_TYPE: return u(CL_READ_WRITE_CACHE);
+  case CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE: return u(128);
+  case CL_DEVICE_GLOBAL_MEM_CACHE_SIZE: return l(8 << 20);
+  case CL_DEVICE_GLOBAL_MEM_SIZE: return l(d->global_mem);
+  case CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE: return l(d->max_alloc);
+  case CL_DEVICE_MAX_CONSTANT_ARGS: return u(31);
+  case CL_DEVICE_MAX_GLOBAL_VARIABLE_SIZE: case CL_DEVICE_GLOBAL_VARIABLE_PREFERRED_TOTAL_SIZE: return z(0);
+  case CL_DEVICE_LOCAL_MEM_TYPE: return u(CL_LOCAL);
+  case CL_DEVICE_LOCAL_MEM_SIZE: return l(d->local_mem);
+  case CL_DEVICE_ERROR_CORRECTION_SUPPORT: return b(false);
+  case CL_DEVICE_HOST_UNIFIED_MEMORY: return b(true);
+  case CL_DEVICE_PROFILING_TIMER_RESOLUTION: return z(42);
+  case CL_DEVICE_ENDIAN_LITTLE: case CL_DEVICE_AVAILABLE: case CL_DEVICE_COMPILER_AVAILABLE: case CL_DEVICE_LINKER_AVAILABLE: return b(true);
+  case CL_DEVICE_EXECUTION_CAPABILITIES: return l(CL_EXEC_KERNEL);
+  case CL_DEVICE_QUEUE_ON_HOST_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
+  case CL_DEVICE_QUEUE_ON_DEVICE_PROPERTIES: return l(0);
+  case CL_DEVICE_QUEUE_ON_DEVICE_PREFERRED_SIZE: case CL_DEVICE_QUEUE_ON_DEVICE_MAX_SIZE: case CL_DEVICE_MAX_ON_DEVICE_QUEUES:
+  case CL_DEVICE_MAX_ON_DEVICE_EVENTS: return u(0);
+  case CL_DEVICE_BUILT_IN_KERNELS: return i.put("");
+  case CL_DEVICE_BUILT_IN_KERNELS_WITH_VERSION: return versions({});
+  case CL_DEVICE_PLATFORM: return i.put(d->platform);
+  case CL_DEVICE_NAME: return i.put(d->name);
+  case CL_DEVICE_VENDOR: return i.put("Apple");
+  case CL_DRIVER_VERSION: return i.put(METALCL_VERSION);
+  case CL_DEVICE_PROFILE: return i.put("FULL_PROFILE");
+  case CL_DEVICE_VERSION: return i.put("OpenCL 3.1 MetalCL " METALCL_VERSION);
+  case CL_DEVICE_NUMERIC_VERSION: return i.put<cl_version>(CL_MAKE_VERSION(3, 1, 0));
+  case CL_DEVICE_OPENCL_C_VERSION: return i.put("OpenCL C 1.2 MetalCL " METALCL_VERSION);
+  case CL_DEVICE_OPENCL_C_ALL_VERSIONS:
+    return versions({{CL_MAKE_VERSION(1, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(1, 1, 0), "OpenCL C"}, {CL_MAKE_VERSION(1, 2, 0), "OpenCL C"},
+                     {CL_MAKE_VERSION(3, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(3, 1, 0), "OpenCL C"}});
+  case CL_DEVICE_OPENCL_C_FEATURES: {
+    std::vector<cl_name_version> v;
+    for (const char *n : {"__opencl_c_3d_image_writes", "__opencl_c_atomic_order_acq_rel", "__opencl_c_atomic_order_seq_cst",
+                          "__opencl_c_atomic_scope_device", "__opencl_c_images", "__opencl_c_int64", "__opencl_c_read_write_images",
+                          "__opencl_c_subgroups", "__opencl_c_integer_dot_product_input_4x8bit", "__opencl_c_integer_dot_product_input_4x8bit_packed"})
+      for (cl_version ver : {CL_MAKE_VERSION(3, 0, 0), CL_MAKE_VERSION(3, 1, 0)}) {
+        cl_name_version nv{ver, {}};
+        strlcpy(nv.name, n, sizeof nv.name);
+        v.push_back(nv);
+      }
+    return i.list(v);
+  }
+  case CL_DEVICE_LATEST_CONFORMANCE_VERSION_PASSED: return i.put("");
+  case CL_DEVICE_EXTENSIONS: return i.put(kDeviceExtensions);
+  case CL_DEVICE_EXTENSIONS_WITH_VERSION: return i.list(extensionList(kDeviceExtensions));
+  case CL_DEVICE_IL_VERSION: return i.put("SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 SPIR-V_1.4 SPIR-V_1.5 SPIR-V_1.6");
+  case CL_DEVICE_ILS_WITH_VERSION:
+    return versions({{CL_MAKE_VERSION(1, 0, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 1, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 2, 0), "SPIR-V"},
+                     {CL_MAKE_VERSION(1, 3, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 4, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 5, 0), "SPIR-V"},
+                     {CL_MAKE_VERSION(1, 6, 0), "SPIR-V"}});
+  case CL_DEVICE_PRINTF_BUFFER_SIZE: return z(1 << 20);
+  case CL_DEVICE_PREFERRED_INTEROP_USER_SYNC: return b(true);
+  case CL_DEVICE_PARENT_DEVICE: return i.put<cl_device_id>(nullptr);
+  case CL_DEVICE_PARTITION_MAX_SUB_DEVICES: return u(0);
+  case CL_DEVICE_PARTITION_PROPERTIES: return i.put<cl_device_partition_property>(0);
+  case CL_DEVICE_PARTITION_AFFINITY_DOMAIN: return l(0);
+  case CL_DEVICE_PARTITION_TYPE: return i.bytes(nullptr, 0);
+  case CL_DEVICE_REFERENCE_COUNT: return u(1);
+  case CL_DEVICE_SVM_CAPABILITIES: return l(0);
+  case CL_DEVICE_PREFERRED_PLATFORM_ATOMIC_ALIGNMENT: case CL_DEVICE_PREFERRED_GLOBAL_ATOMIC_ALIGNMENT:
+  case CL_DEVICE_PREFERRED_LOCAL_ATOMIC_ALIGNMENT: return u(0);
+  case CL_DEVICE_MAX_NUM_SUB_GROUPS: return u(d->max_wg / 32);
+  case CL_DEVICE_SUB_GROUP_INDEPENDENT_FORWARD_PROGRESS: return b(false);
+  case CL_DEVICE_ATOMIC_MEMORY_CAPABILITIES:
+    return l(CL_DEVICE_ATOMIC_ORDER_RELAXED | CL_DEVICE_ATOMIC_ORDER_ACQ_REL | CL_DEVICE_ATOMIC_ORDER_SEQ_CST |
+             CL_DEVICE_ATOMIC_SCOPE_WORK_GROUP | CL_DEVICE_ATOMIC_SCOPE_DEVICE);
+  case CL_DEVICE_ATOMIC_FENCE_CAPABILITIES:
+    return l(CL_DEVICE_ATOMIC_ORDER_RELAXED | CL_DEVICE_ATOMIC_ORDER_ACQ_REL | CL_DEVICE_ATOMIC_ORDER_SEQ_CST |
+             CL_DEVICE_ATOMIC_SCOPE_WORK_ITEM | CL_DEVICE_ATOMIC_SCOPE_WORK_GROUP | CL_DEVICE_ATOMIC_SCOPE_DEVICE);
+  case CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT: return b(true);
+  case CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT: case CL_DEVICE_GENERIC_ADDRESS_SPACE_SUPPORT: case CL_DEVICE_PIPE_SUPPORT: return b(false);
+  case CL_DEVICE_MAX_PIPE_ARGS: case CL_DEVICE_PIPE_MAX_ACTIVE_RESERVATIONS: case CL_DEVICE_PIPE_MAX_PACKET_SIZE: return u(0);
+  case CL_DEVICE_PREFERRED_WORK_GROUP_SIZE_MULTIPLE: return z(32);
+  case CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES: return l(0);
+  // cl_ext_float_atomics
+  case CL_DEVICE_SINGLE_FP_ATOMIC_CAPABILITIES_EXT:
+    return l(CL_DEVICE_GLOBAL_FP_ATOMIC_LOAD_STORE_EXT | CL_DEVICE_GLOBAL_FP_ATOMIC_ADD_EXT | CL_DEVICE_GLOBAL_FP_ATOMIC_MIN_MAX_EXT |
+             CL_DEVICE_LOCAL_FP_ATOMIC_LOAD_STORE_EXT | CL_DEVICE_LOCAL_FP_ATOMIC_ADD_EXT | CL_DEVICE_LOCAL_FP_ATOMIC_MIN_MAX_EXT);
+  case CL_DEVICE_DOUBLE_FP_ATOMIC_CAPABILITIES_EXT: case CL_DEVICE_HALF_FP_ATOMIC_CAPABILITIES_EXT: return l(0);
+  // cl_khr_integer_dot_product
+  case CL_DEVICE_INTEGER_DOT_PRODUCT_CAPABILITIES_KHR:
+    return l(CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_PACKED_KHR | CL_DEVICE_INTEGER_DOT_PRODUCT_INPUT_4x8BIT_KHR);
+  case CL_DEVICE_INTEGER_DOT_PRODUCT_ACCELERATION_PROPERTIES_8BIT_KHR:
+  case CL_DEVICE_INTEGER_DOT_PRODUCT_ACCELERATION_PROPERTIES_4x8BIT_PACKED_KHR:
+    return i.put(cl_device_integer_dot_product_acceleration_properties_khr{});
+  // cl_khr_device_uuid
+  case CL_DEVICE_UUID_KHR: case CL_DRIVER_UUID_KHR: {
+    uint8_t v[CL_UUID_SIZE_KHR] = "MetalCL";
+    uint64_t r = q == CL_DEVICE_UUID_KHR ? d->mtl.registryID : 0x4d65746c;
+    memcpy(v + 8, &r, 8);
+    return i.bytes(v, sizeof v);
+  }
+  case CL_DEVICE_LUID_VALID_KHR: return b(false);
+  case CL_DEVICE_LUID_KHR: return i.put(std::array<cl_uchar, CL_LUID_SIZE_KHR>{});
+  case CL_DEVICE_NODE_MASK_KHR: return u(0);
+  }
+  return spirvInfo(q, i);
+}
+
+namespace mcl {
+// cl_khr_spirv_queries: what SPIRV-LLVM-Translator accepts and the back end supports.
+cl_int spirvInfo(cl_device_info q, Info &i) {
+  static const char *sets[] = {"OpenCL.std"};
+  static const char *exts[] = {"SPV_KHR_bit_instructions", "SPV_KHR_expect_assume", "SPV_KHR_integer_dot_product", "SPV_KHR_linkonce_odr",
+                               "SPV_KHR_no_integer_wrap_decoration", "SPV_KHR_subgroup_rotate",
+                               "SPV_EXT_shader_atomic_float_add", "SPV_EXT_shader_atomic_float_min_max"};
+  static const cl_uint caps[] = {
+      SpvCapabilityAddresses, SpvCapabilityLinkage, SpvCapabilityKernel, SpvCapabilityVector16,
+      SpvCapabilityFloat16Buffer, SpvCapabilityFloat16, SpvCapabilityInt64, SpvCapabilityImageBasic,
+      SpvCapabilityImageReadWrite, SpvCapabilityGroups, SpvCapabilityInt16, SpvCapabilityInt8,
+      SpvCapabilitySampled1D, SpvCapabilityImage1D, SpvCapabilitySampledBuffer, SpvCapabilityImageBuffer,
+      SpvCapabilityLiteralSampler, SpvCapabilityGroupNonUniform, SpvCapabilityGroupNonUniformVote, SpvCapabilityGroupNonUniformArithmetic,
+      SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
+      SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
+      SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT};
+  switch (q) {
+  case CL_DEVICE_SPIRV_EXTENDED_INSTRUCTION_SETS_KHR: return i.bytes(sets, sizeof sets);
+  case CL_DEVICE_SPIRV_EXTENSIONS_KHR: return i.bytes(exts, sizeof exts);
+  case CL_DEVICE_SPIRV_CAPABILITIES_KHR: return i.bytes(caps, sizeof caps);
+  }
+  return CL_INVALID_VALUE;
+}
+} // namespace mcl
+
+// Devices cannot be partitioned.
+API cl_int CL_API_CALL clCreateSubDevices(cl_device_id d, const cl_device_partition_property *p, cl_uint, cl_device_id *, cl_uint *) {
+  return !valid(d) ? CL_INVALID_DEVICE : CL_INVALID_VALUE;
+}
+API cl_int CL_API_CALL clRetainDevice(cl_device_id d) { return valid(d) ? CL_SUCCESS : CL_INVALID_DEVICE; }
+API cl_int CL_API_CALL clReleaseDevice(cl_device_id d) { return valid(d) ? CL_SUCCESS : CL_INVALID_DEVICE; }
+API cl_int CL_API_CALL clGetDeviceAndHostTimer(cl_device_id d, cl_ulong *dev, cl_ulong *host) {
+  if (!valid(d)) return CL_INVALID_DEVICE;
+  if (!dev || !host) return CL_INVALID_VALUE;
+  *dev = *host = now();
+  return CL_SUCCESS;
+}
+API cl_int CL_API_CALL clGetHostTimer(cl_device_id d, cl_ulong *host) {
+  if (!valid(d)) return CL_INVALID_DEVICE;
+  if (!host) return CL_INVALID_VALUE;
+  *host = now();
+  return CL_SUCCESS;
+}

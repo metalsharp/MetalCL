@@ -1,0 +1,465 @@
+// LLVM atomics and intrinsics to AIR. The expansions of ldexp, frexp, fpclass and funnel
+// shifts, and the atomics' calling convention, follow PoCL's Metal driver (MIT, see
+// LICENSES/PoCL.txt).
+#include "air_private.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Transforms/Utils/LowerAtomic.h"
+#include <map>
+
+using namespace llvm;
+
+namespace mcl {
+
+static std::string typeName(Type *t) {
+  std::string s;
+  if (auto *v = dyn_cast<FixedVectorType>(t)) s = "v" + std::to_string(v->getNumElements());
+  Type *e = t->getScalarType();
+  return s + (e->isIntegerTy() ? "i" : "f") + std::to_string(e->getPrimitiveSizeInBits().getFixedValue());
+}
+
+FunctionCallee airFunction(Module &m, const Twine &name, Type *ret, ArrayRef<Type *> args, bool pure) {
+  FunctionCallee f = m.getOrInsertFunction(name.str(), FunctionType::get(ret, args, false));
+  auto *fn = cast<Function>(f.getCallee());
+  fn->addFnAttr(Attribute::NoUnwind);
+  if (pure) fn->setDoesNotAccessMemory(), fn->addFnAttr(Attribute::WillReturn);
+  return f;
+}
+
+// --- Atomics ---------------------------------------------------------------------------
+
+namespace {
+enum { MemDevice = 1, MemThreadgroup = 2, MemTexture = 4 };
+enum { ScopeThread = 0, ScopeThreadgroup = 1, ScopeDevice = 2, ScopeSimdgroup = 4 };
+constexpr unsigned kSeqCst = 5;
+
+unsigned metalScope(LLVMContext &c, SyncScope::ID id, unsigned as) {
+  SmallVector<StringRef, 8> names;
+  c.getSyncScopeNames(names);
+  StringRef n = id < names.size() ? names[id] : "";
+  if (n == "singlethread" || n == "work_item") return ScopeThread;
+  if (n == "subgroup" || n == "sub_group") return ScopeSimdgroup;
+  if (n == "workgroup" || as == kThreadgroup) return ScopeThreadgroup;
+  return ScopeDevice;
+}
+
+struct Atomics {
+  Module &m;
+  std::string &why;
+  LLVMContext &c = m.getContext();
+  Type *i32 = Type::getInt32Ty(c);
+
+  void fence(IRBuilder<> &b, unsigned flags, unsigned scope) {
+    FunctionCallee f = airFunction(m, "air.atomic.fence", b.getVoidTy(), {i32, i32, i32}, false);
+    b.CreateCall(f, {b.getInt32(flags), b.getInt32(kSeqCst), b.getInt32(scope)});
+  }
+
+  // air.atomic.<global|local>.<op>(pointer, operands..., order..., scope, volatile). The
+  // writer needs the element type of the pointers, which are opaque by now.
+  Value *call(IRBuilder<> &b, unsigned as, const Twine &op, Type *ret, Type *elem, ArrayRef<Value *> ops, unsigned orders, unsigned scope) {
+    SmallVector<Value *, 8> args(ops);
+    for (unsigned i = 0; i < orders; i++) args.push_back(b.getInt32(0));
+    args.push_back(b.getInt32(scope));
+    args.push_back(b.getTrue());
+    SmallVector<Type *, 8> types;
+    for (Value *a : args) types.push_back(a->getType());
+    FunctionCallee f = airFunction(m, Twine("air.atomic.") + (as == kDevice ? "global." : "local.") + op, ret, types, false);
+    SmallVector<Metadata *, 4> md;
+    for (unsigned i = 0; i < types.size(); i++)
+      if (types[i]->isPointerTy()) {
+        md.push_back(ConstantAsMetadata::get(b.getInt32(i)));
+        md.push_back(ConstantAsMetadata::get(Constant::getNullValue(elem)));
+      }
+    cast<Function>(f.getCallee())->setMetadata("arg_eltypes", MDNode::get(c, md));
+    return b.CreateCall(f, args);
+  }
+
+  static const char *rmwName(AtomicRMWInst::BinOp op, Type *t, unsigned as) {
+    bool f = t->isFloatTy(), i = t->isIntegerTy(32);
+    switch (op) {
+    case AtomicRMWInst::Xchg: return f || i ? "xchg" : nullptr;
+    case AtomicRMWInst::Add: return i ? "add.s" : nullptr;
+    case AtomicRMWInst::Sub: return i ? "sub.s" : nullptr;
+    case AtomicRMWInst::And: return i ? "and.s" : nullptr;
+    case AtomicRMWInst::Or: return i ? "or.s" : nullptr;
+    case AtomicRMWInst::Xor: return i ? "xor.s" : nullptr;
+    case AtomicRMWInst::Max: return i ? "max.s" : nullptr;
+    case AtomicRMWInst::Min: return i ? "min.s" : nullptr;
+    case AtomicRMWInst::UMax: return i ? "max.u" : nullptr;
+    case AtomicRMWInst::UMin: return i ? "min.u" : nullptr;
+    case AtomicRMWInst::FAdd: return f && as == kDevice ? "add" : nullptr;
+    case AtomicRMWInst::FSub: return f && as == kDevice ? "sub" : nullptr;
+    default: return nullptr;
+    }
+  }
+
+  // Operations AIR lacks: a compare-exchange loop.
+  void expand(AtomicRMWInst *r) {
+    Type *t = r->getType(), *it = i32;
+    BasicBlock *before = r->getParent(), *after = before->splitBasicBlock(r->getIterator());
+    BasicBlock *loop = BasicBlock::Create(c, "", before->getParent(), after);
+    before->getTerminator()->eraseFromParent();
+    IRBuilder<> b(before);
+    LoadInst *init = b.CreateAlignedLoad(t, r->getPointerOperand(), r->getAlign());
+    init->setAtomic(AtomicOrdering::Monotonic, r->getSyncScopeID());
+    b.CreateBr(loop);
+    b.SetInsertPoint(loop);
+    PHINode *old = b.CreatePHI(t, 2);
+    old->addIncoming(init, before);
+    Value *next = buildAtomicRMWValue(r->getOperation(), b, old, r->getValOperand());
+    auto *cx = b.CreateAtomicCmpXchg(r->getPointerOperand(), b.CreateBitCast(old, it), b.CreateBitCast(next, it), r->getAlign(),
+                                     r->getOrdering(), AtomicCmpXchgInst::getStrongestFailureOrdering(r->getOrdering()), r->getSyncScopeID());
+    Value *seen = b.CreateBitCast(b.CreateExtractValue(cx, 0), t);
+    old->addIncoming(seen, loop);
+    b.CreateCondBr(b.CreateExtractValue(cx, 1), after, loop);
+    r->replaceAllUsesWith(seen);
+    r->eraseFromParent();
+  }
+
+  // Private memory has one thread.
+  void plain(Instruction *i) {
+    IRBuilder<> b(i);
+    if (auto *l = dyn_cast<LoadInst>(i)) return l->setAtomic(AtomicOrdering::NotAtomic);
+    if (auto *s = dyn_cast<StoreInst>(i)) return s->setAtomic(AtomicOrdering::NotAtomic);
+    Value *r;
+    if (auto *rmw = dyn_cast<AtomicRMWInst>(i)) {
+      r = b.CreateLoad(rmw->getType(), rmw->getPointerOperand());
+      b.CreateStore(buildAtomicRMWValue(rmw->getOperation(), b, r, rmw->getValOperand()), rmw->getPointerOperand());
+    } else {
+      auto *cx = cast<AtomicCmpXchgInst>(i);
+      Value *old = b.CreateLoad(cx->getNewValOperand()->getType(), cx->getPointerOperand());
+      Value *eq = b.CreateICmpEQ(old, cx->getCompareOperand());
+      b.CreateStore(b.CreateSelect(eq, cx->getNewValOperand(), old), cx->getPointerOperand());
+      r = b.CreateInsertValue(b.CreateInsertValue(PoisonValue::get(cx->getType()), old, 0), eq, 1);
+    }
+    i->replaceAllUsesWith(r);
+    i->eraseFromParent();
+  }
+
+  bool run() {
+    SmallVector<AtomicRMWInst *, 8> loops;
+    for (Function &f : m)
+      for (Instruction &i : instructions(f))
+        if (auto *r = dyn_cast<AtomicRMWInst>(&i))
+          if (unsigned as = r->getPointerAddressSpace(); as != kPrivate && !rmwName(r->getOperation(), r->getType(), as)) {
+            if (r->getType()->getPrimitiveSizeInBits() != 32) return why = "atomic operations are 32-bit only on this device", false;
+            loops.push_back(r);
+          }
+    for (auto *r : loops) expand(r);
+
+    SmallVector<Instruction *, 32> all;
+    for (Function &f : m)
+      for (Instruction &i : instructions(f))
+        if (i.isAtomic()) all.push_back(&i);
+    for (Instruction *i : all) {
+      IRBuilder<> b(i);
+      if (auto *f = dyn_cast<FenceInst>(i)) {
+        fence(b, MemDevice | MemThreadgroup, metalScope(c, f->getSyncScopeID(), kDevice));
+        f->eraseFromParent();
+        continue;
+      }
+      Value *p;
+      AtomicOrdering order;
+      SyncScope::ID id;
+      Type *t;
+      if (auto *r = dyn_cast<AtomicRMWInst>(i)) p = r->getPointerOperand(), order = r->getOrdering(), id = r->getSyncScopeID(), t = r->getType();
+      else if (auto *x = dyn_cast<AtomicCmpXchgInst>(i)) p = x->getPointerOperand(), order = x->getMergedOrdering(), id = x->getSyncScopeID(), t = x->getNewValOperand()->getType();
+      else if (auto *l = dyn_cast<LoadInst>(i)) p = l->getPointerOperand(), order = l->getOrdering(), id = l->getSyncScopeID(), t = l->getType();
+      else { auto *s = cast<StoreInst>(i); p = s->getPointerOperand(), order = s->getOrdering(), id = s->getSyncScopeID(), t = s->getValueOperand()->getType(); }
+      unsigned as = p->getType()->getPointerAddressSpace();
+      if (as == kPrivate) { plain(i); continue; }
+      if (as != kDevice && as != kThreadgroup) return why = "atomic operation on a pointer whose address space is unknown", false;
+      if (!t->isIntegerTy(32) && !t->isFloatTy()) return why = "atomic operations are 32-bit only on this device", false;
+
+      // MSL 3.2 has relaxed atomics only, so ordering comes from fences around them.
+      unsigned scope = metalScope(c, id, as), mem = as == kDevice ? MemDevice : MemThreadgroup;
+      if (isReleaseOrStronger(order)) fence(b, mem, scope);
+      Value *r = nullptr;
+      if (auto *rmw = dyn_cast<AtomicRMWInst>(i)) {
+        Value *v = rmw->getValOperand();
+        bool xchg = rmw->getOperation() == AtomicRMWInst::Xchg;
+        if (xchg) v = b.CreateBitCast(v, i32);
+        Type *vt = v->getType();
+        r = b.CreateBitCast(call(b, as, Twine(rmwName(rmw->getOperation(), t, as)) + "." + typeName(vt), vt, vt, {p, v}, 1, scope), t);
+      } else if (auto *cx = dyn_cast<AtomicCmpXchgInst>(i)) {
+        IRBuilder<> e(&*i->getFunction()->getEntryBlock().getFirstInsertionPt());
+        Value *expect = e.CreateAlloca(i32);
+        b.CreateStore(cx->getCompareOperand(), expect);
+        Value *old = call(b, as, "cmpxchg.weak.i32", i32, i32, {p, expect, cx->getNewValOperand()}, 2, scope);
+        Value *ok = b.CreateICmpEQ(old, cx->getCompareOperand());
+        r = b.CreateInsertValue(b.CreateInsertValue(PoisonValue::get(cx->getType()), old, 0), ok, 1);
+      } else if (isa<LoadInst>(i)) {
+        r = b.CreateBitCast(call(b, as, "load.i32", i32, i32, {p}, 1, scope), t);
+      } else {
+        call(b, as, "store.i32", b.getVoidTy(), i32, {p, b.CreateBitCast(cast<StoreInst>(i)->getValueOperand(), i32)}, 1, scope);
+      }
+      if (isAcquireOrStronger(order)) fence(b, mem, scope);
+      if (r) i->replaceAllUsesWith(r);
+      i->eraseFromParent();
+    }
+    return true;
+  }
+};
+} // namespace
+
+bool lowerAtomics(Module &m, std::string &why) { return Atomics{m, why}.run(); }
+
+// --- Intrinsics ------------------------------------------------------------------------
+
+namespace {
+// AIR's math functions exist for one to four components.
+Value *callAir(Module &m, IRBuilder<> &b, const Twine &name, Type *ret, ArrayRef<Value *> args) {
+  auto *v = dyn_cast<FixedVectorType>(args[0]->getType());
+  auto one = [&](ArrayRef<Value *> a, Type *r) {
+    SmallVector<Type *, 3> ts;
+    for (Value *x : a) ts.push_back(x->getType());
+    return b.CreateCall(airFunction(m, name + "." + typeName(a[0]->getType()), r, ts, true), a);
+  };
+  if (!v || v->getNumElements() <= 4) return one(args, ret);
+  Value *out = PoisonValue::get(ret);
+  for (unsigned i = 0; i < v->getNumElements(); i++) {
+    SmallVector<Value *, 3> a;
+    for (Value *x : args) a.push_back(x->getType()->isVectorTy() ? b.CreateExtractElement(x, i) : x);
+    out = b.CreateInsertElement(out, one(a, ret->getScalarType()), i);
+  }
+  return out;
+}
+
+struct Float {
+  unsigned bits, mant;
+  int bias;
+  Type *it;
+  Float(Type *t) : bits(t->getScalarSizeInBits()) {
+    auto &s = t->getScalarType()->getFltSemantics();
+    mant = APFloat::semanticsPrecision(s) - 1, bias = APFloat::semanticsMaxExponent(s);
+    it = t->getWithNewType(IntegerType::get(t->getContext(), bits));
+  }
+  Constant *k(uint64_t v) const { return ConstantInt::get(it, v); }
+  uint64_t sign() const { return 1ull << (bits - 1); }
+  uint64_t inf() const { return (sign() - 1) & ~((1ull << mant) - 1); }
+};
+
+Value *copysign(IRBuilder<> &b, Value *mag, Value *sgn) {
+  Float f(mag->getType());
+  Value *m = b.CreateAnd(b.CreateBitCast(mag, f.it), f.k(f.sign() - 1));
+  return b.CreateBitCast(b.CreateOr(m, b.CreateAnd(b.CreateBitCast(sgn, f.it), f.k(f.sign()))), mag->getType());
+}
+
+Value *ldexp(IRBuilder<> &b, Value *x, Value *n) {
+  Type *t = x->getType(), *nt = n->getType();
+  Float f(t);
+  int lim = 3 * (f.bias - 1);
+  Value *lo = ConstantInt::getSigned(nt, -lim), *hi = ConstantInt::get(nt, lim);
+  n = b.CreateSelect(b.CreateICmpSLT(n, lo), lo, n);
+  n = b.CreateSelect(b.CreateICmpSGT(n, hi), hi, n);
+  n = b.CreateSExtOrTrunc(n, f.it);
+  auto pow2 = [&](Value *k) { return b.CreateBitCast(b.CreateShl(b.CreateAdd(k, f.k(f.bias)), f.k(f.mant)), t); };
+  Value *k1 = b.CreateSDiv(n, f.k(3)), *r = b.CreateSub(n, k1), *k2 = b.CreateSDiv(r, f.k(2)), *k3 = b.CreateSub(r, k2);
+  return b.CreateFMul(b.CreateFMul(b.CreateFMul(x, pow2(k1)), pow2(k2)), pow2(k3));
+}
+
+Value *frexp(IRBuilder<> &b, Value *x, StructType *st) {
+  Type *t = x->getType();
+  Float f(t);
+  Value *mag = b.CreateAnd(b.CreateBitCast(x, f.it), f.k(f.sign() - 1)), *zero = f.k(0);
+  Value *sub = b.CreateAnd(b.CreateICmpULT(mag, f.k(1ull << f.mant)), b.CreateICmpNE(mag, zero));
+  Value *scale = b.CreateBitCast(f.k((uint64_t)(f.bias + f.mant + 1) << f.mant), t);
+  Value *bits = b.CreateBitCast(b.CreateSelect(sub, b.CreateFMul(x, scale), x), f.it);
+  Value *e = b.CreateLShr(b.CreateAnd(bits, f.k(f.inf())), f.k(f.mant));
+  e = b.CreateSub(b.CreateSub(e, f.k(f.bias - 1)), b.CreateSelect(sub, f.k(f.mant + 1), zero));
+  Value *man = b.CreateBitCast(b.CreateOr(b.CreateAnd(bits, f.k(~f.inf())), f.k((uint64_t)(f.bias - 1) << f.mant)), t);
+  Value *special = b.CreateOr(b.CreateICmpEQ(mag, zero), b.CreateICmpUGE(mag, f.k(f.inf())));
+  Value *r = b.CreateInsertValue(PoisonValue::get(st), b.CreateSelect(special, x, man), 0);
+  return b.CreateInsertValue(r, b.CreateSExtOrTrunc(b.CreateSelect(special, zero, e), st->getElementType(1)), 1);
+}
+
+Value *fpclass(IRBuilder<> &b, Value *x, unsigned mask) {
+  Float f(x->getType());
+  Value *bits = b.CreateBitCast(x, f.it), *mag = b.CreateAnd(bits, f.k(f.sign() - 1));
+  Value *neg = b.CreateICmpSLT(bits, f.k(0)), *pos = b.CreateNot(neg);
+  uint64_t inf = f.inf(), quiet = inf | (1ull << (f.mant - 1)), norm = 1ull << f.mant;
+  Value *nan = b.CreateICmpUGT(mag, f.k(inf)), *qnan = b.CreateICmpUGE(mag, f.k(quiet));
+  Value *is_inf = b.CreateICmpEQ(mag, f.k(inf)), *is_zero = b.CreateICmpEQ(mag, f.k(0));
+  Value *is_sub = b.CreateICmpULT(b.CreateSub(mag, f.k(1)), f.k(norm - 1));
+  Value *is_norm = b.CreateICmpULT(b.CreateSub(mag, f.k(norm)), f.k(inf - norm));
+  Value *test[] = {b.CreateAnd(nan, b.CreateNot(qnan)), qnan, b.CreateAnd(is_inf, neg), b.CreateAnd(is_norm, neg), b.CreateAnd(is_sub, neg),
+                   b.CreateAnd(is_zero, neg), b.CreateAnd(is_zero, pos), b.CreateAnd(is_sub, pos), b.CreateAnd(is_norm, pos), b.CreateAnd(is_inf, pos)};
+  Value *r = Constant::getNullValue(neg->getType());
+  for (int i = 0; i < 10; i++)
+    if (mask >> i & 1) r = b.CreateOr(r, test[i]);
+  return r;
+}
+
+Value *reduce(IRBuilder<> &b, Intrinsic::ID id, Value *v) {
+  Value *r = b.CreateExtractElement(v, (uint64_t)0);
+  for (unsigned i = 1; i < cast<FixedVectorType>(v->getType())->getNumElements(); i++) {
+    Value *e = b.CreateExtractElement(v, i);
+    auto pick = [&](CmpInst::Predicate p) { return b.CreateSelect(b.CreateICmp(p, r, e), r, e); };
+    switch (id) {
+    case Intrinsic::vector_reduce_and: r = b.CreateAnd(r, e); break;
+    case Intrinsic::vector_reduce_or: r = b.CreateOr(r, e); break;
+    case Intrinsic::vector_reduce_xor: r = b.CreateXor(r, e); break;
+    case Intrinsic::vector_reduce_add: r = b.CreateAdd(r, e); break;
+    case Intrinsic::vector_reduce_mul: r = b.CreateMul(r, e); break;
+    case Intrinsic::vector_reduce_smax: r = pick(CmpInst::ICMP_SGT); break;
+    case Intrinsic::vector_reduce_smin: r = pick(CmpInst::ICMP_SLT); break;
+    case Intrinsic::vector_reduce_umax: r = pick(CmpInst::ICMP_UGT); break;
+    default: r = pick(CmpInst::ICMP_ULT); break;
+    }
+  }
+  return r;
+}
+
+// Saturating, overflow-checked and similar integer arithmetic, as plain code.
+Value *integer(IRBuilder<> &b, Intrinsic::ID id, CallInst *c) {
+  Value *x = c->getArgOperand(0), *y = c->arg_size() > 1 ? c->getArgOperand(1) : nullptr;
+  Type *t = x->getType();
+  unsigned bits = t->getScalarSizeInBits();
+  Constant *zero = Constant::getNullValue(t);
+  auto pair = [&](Value *r, Value *o) { return b.CreateInsertValue(b.CreateInsertValue(PoisonValue::get(c->getType()), r, 0), o, 1); };
+  auto neg = [&](Value *v) { return b.CreateICmpSLT(v, zero); };
+  switch (id) {
+  case Intrinsic::uadd_sat: {
+    Value *s = b.CreateAdd(x, y);
+    return b.CreateSelect(b.CreateICmpULT(s, x), Constant::getAllOnesValue(t), s);
+  }
+  case Intrinsic::usub_sat: return b.CreateSelect(b.CreateICmpUGT(x, y), b.CreateSub(x, y), zero);
+  case Intrinsic::sadd_sat:
+  case Intrinsic::ssub_sat:
+  case Intrinsic::sadd_with_overflow:
+  case Intrinsic::ssub_with_overflow: {
+    bool add = id == Intrinsic::sadd_sat || id == Intrinsic::sadd_with_overflow;
+    Value *r = add ? b.CreateAdd(x, y) : b.CreateSub(x, y);
+    Value *o = neg(b.CreateAnd(b.CreateXor(x, r), add ? b.CreateXor(y, r) : b.CreateXor(x, y)));
+    if (id == Intrinsic::sadd_with_overflow || id == Intrinsic::ssub_with_overflow) return pair(r, o);
+    Value *sat = b.CreateSelect(neg(x), ConstantInt::get(t, APInt::getSignedMinValue(bits)), ConstantInt::get(t, APInt::getSignedMaxValue(bits)));
+    return b.CreateSelect(o, sat, r);
+  }
+  case Intrinsic::uadd_with_overflow: { Value *r = b.CreateAdd(x, y); return pair(r, b.CreateICmpULT(r, x)); }
+  case Intrinsic::usub_with_overflow: return pair(b.CreateSub(x, y), b.CreateICmpULT(x, y));
+  case Intrinsic::umul_with_overflow:
+  case Intrinsic::smul_with_overflow: {
+    bool sg = id == Intrinsic::smul_with_overflow;
+    Value *r = b.CreateMul(x, y), *hi = callAir(*c->getModule(), b, sg ? "air.mul_hi.s" : "air.mul_hi.u", t, {x, y});
+    return pair(r, b.CreateICmpNE(hi, sg ? b.CreateAShr(r, bits - 1) : zero));
+  }
+  case Intrinsic::fshl:
+  case Intrinsic::fshr: {
+    Value *s = b.CreateAnd(c->getArgOperand(2), ConstantInt::get(t, bits - 1));
+    Value *inv = b.CreateAnd(b.CreateNeg(s), ConstantInt::get(t, bits - 1));
+    bool left = id == Intrinsic::fshl;
+    Value *r = left ? b.CreateOr(b.CreateShl(x, s), b.CreateLShr(y, inv)) : b.CreateOr(b.CreateShl(x, inv), b.CreateLShr(y, s));
+    return b.CreateSelect(b.CreateICmpEQ(s, zero), left ? x : y, r);
+  }
+  case Intrinsic::bswap: {
+    Value *r = zero;
+    for (unsigned i = 0; i < bits; i += 8)
+      r = b.CreateOr(r, b.CreateShl(b.CreateAnd(b.CreateLShr(x, i), ConstantInt::get(t, 255)), bits - 8 - i));
+    return r;
+  }
+  case Intrinsic::scmp:
+  case Intrinsic::ucmp: {
+    bool sg = id == Intrinsic::scmp;
+    Value *gt = b.CreateICmp(sg ? CmpInst::ICMP_SGT : CmpInst::ICMP_UGT, x, y), *lt = b.CreateICmp(sg ? CmpInst::ICMP_SLT : CmpInst::ICMP_ULT, x, y);
+    return b.CreateSub(b.CreateZExt(gt, c->getType()), b.CreateZExt(lt, c->getType()));
+  }
+  case Intrinsic::fptosi_sat:
+  case Intrinsic::fptoui_sat: {
+    bool sg = id == Intrinsic::fptosi_sat;
+    Type *rt = c->getType();
+    unsigned rb = rt->getScalarSizeInBits();
+    APInt lo = sg ? APInt::getSignedMinValue(rb) : APInt(rb, 0), hi = sg ? APInt::getSignedMaxValue(rb) : APInt::getMaxValue(rb);
+    auto fp = [&](const APInt &v) {
+      APFloat f(t->getScalarType()->getFltSemantics());
+      f.convertFromAPInt(v, sg, APFloat::rmTowardZero);
+      return ConstantFP::get(t, f);
+    };
+    Value *r = sg ? b.CreateFPToSI(x, rt) : b.CreateFPToUI(x, rt);
+    r = b.CreateSelect(b.CreateFCmpOLT(x, fp(lo)), ConstantInt::get(rt, lo), r);
+    r = b.CreateSelect(b.CreateFCmpOGT(x, fp(hi)), ConstantInt::get(rt, hi), r);
+    return b.CreateSelect(b.CreateFCmpUNO(x, x), Constant::getNullValue(rt), r);
+  }
+  default: return nullptr;
+  }
+}
+
+struct Math { const char *name; bool fast; };
+const std::map<Intrinsic::ID, Math> kMath = {
+    {Intrinsic::sqrt, {"sqrt", true}},   {Intrinsic::fma, {"fma", false}},    {Intrinsic::fmuladd, {"fma", false}},
+    {Intrinsic::floor, {"floor", true}}, {Intrinsic::ceil, {"ceil", true}},   {Intrinsic::trunc, {"trunc", true}},
+    {Intrinsic::rint, {"rint", true}},   {Intrinsic::nearbyint, {"rint", true}}, {Intrinsic::roundeven, {"rint", true}},
+    {Intrinsic::round, {"round", true}}, {Intrinsic::exp, {"exp", true}},     {Intrinsic::exp2, {"exp2", true}},
+    {Intrinsic::exp10, {"exp10", true}}, {Intrinsic::log, {"log", true}},     {Intrinsic::log2, {"log2", true}},
+    {Intrinsic::log10, {"log10", true}}, {Intrinsic::pow, {"pow", true}},     {Intrinsic::sin, {"sin", true}},
+    {Intrinsic::cos, {"cos", true}},     {Intrinsic::tan, {"tan", true}},     {Intrinsic::fabs, {"fabs", true}},
+    {Intrinsic::minnum, {"fmin", true}}, {Intrinsic::maxnum, {"fmax", true}}, {Intrinsic::minimumnum, {"fmin", true}},
+    {Intrinsic::maximumnum, {"fmax", true}}};
+const std::map<Intrinsic::ID, const char *> kInt = {
+    {Intrinsic::abs, "abs.s"},   {Intrinsic::smin, "min.s"}, {Intrinsic::smax, "max.s"}, {Intrinsic::umin, "min.u"}, {Intrinsic::umax, "max.u"},
+    {Intrinsic::ctlz, "clz"},    {Intrinsic::cttz, "ctz"},   {Intrinsic::ctpop, "popcount"}, {Intrinsic::bitreverse, "reverse_bits"}};
+} // namespace
+
+bool lowerIntrinsics(Module &m, std::string &why) {
+  SmallVector<Instruction *, 64> work;
+  for (Function &f : m)
+    for (Instruction &i : instructions(f)) {
+      auto *c = dyn_cast<CallInst>(&i);
+      if ((c && c->getCalledFunction() && c->getCalledFunction()->isIntrinsic()) || i.getOpcode() == Instruction::FRem || isa<UnreachableInst>(i))
+        work.push_back(&i);
+    }
+  for (Instruction *i : work) {
+    IRBuilder<> b(i);
+    if (isa<UnreachableInst>(i)) { // the back end mishandles it
+      b.CreateRetVoid();
+      i->eraseFromParent();
+      continue;
+    }
+    if (i->getOpcode() == Instruction::FRem) {
+      i->replaceAllUsesWith(callAir(m, b, "air.fmod", i->getType(), {i->getOperand(0), i->getOperand(1)}));
+      i->eraseFromParent();
+      continue;
+    }
+    auto *c = cast<CallInst>(i);
+    Intrinsic::ID id = c->getIntrinsicID();
+    Type *t = c->getType();
+    Value *r = nullptr, *x = c->arg_size() ? c->getArgOperand(0) : nullptr;
+    switch (id) {
+    case Intrinsic::memcpy: case Intrinsic::memmove: case Intrinsic::memset: continue;
+    case Intrinsic::memcpy_inline: {
+      auto *mi = cast<MemCpyInst>(c);
+      b.CreateMemCpy(mi->getRawDest(), mi->getDestAlign(), mi->getRawSource(), mi->getSourceAlign(), mi->getLength(), mi->isVolatile());
+      c->eraseFromParent();
+      continue;
+    }
+    case Intrinsic::canonicalize: case Intrinsic::arithmetic_fence: case Intrinsic::expect: case Intrinsic::ssa_copy: r = x; break;
+    case Intrinsic::copysign: r = copysign(b, x, c->getArgOperand(1)); break;
+    case Intrinsic::ldexp: r = ldexp(b, x, c->getArgOperand(1)); break;
+    case Intrinsic::frexp: r = frexp(b, x, cast<StructType>(t)); break;
+    case Intrinsic::is_fpclass: r = fpclass(b, x, cast<ConstantInt>(c->getArgOperand(1))->getZExtValue()); break;
+    case Intrinsic::vector_reduce_and: case Intrinsic::vector_reduce_or: case Intrinsic::vector_reduce_xor: case Intrinsic::vector_reduce_add:
+    case Intrinsic::vector_reduce_mul: case Intrinsic::vector_reduce_smax: case Intrinsic::vector_reduce_smin:
+    case Intrinsic::vector_reduce_umax: case Intrinsic::vector_reduce_umin: r = reduce(b, id, x); break;
+    default: break;
+    }
+    if (!r) r = integer(b, id, c);
+    if (auto it = kMath.find(id); !r && it != kMath.end()) {
+      bool fast = it->second.fast && t->getScalarType()->isFloatTy() && c->hasApproxFunc();
+      SmallVector<Value *, 3> args(c->args());
+      r = callAir(m, b, Twine(fast ? "air.fast_" : "air.") + it->second.name, t, args);
+    }
+    if (auto it = kInt.find(id); !r && it != kInt.end()) {
+      SmallVector<Value *, 2> args(c->args());
+      if (id == Intrinsic::abs) args.pop_back();
+      // Zero is defined for the count functions, whatever LLVM concluded about this call.
+      if (id == Intrinsic::ctlz || id == Intrinsic::cttz) args[1] = b.getFalse();
+      r = callAir(m, b, Twine("air.") + it->second, t, args);
+    }
+    if (!r && !t->isVoidTy()) return why = "unsupported LLVM intrinsic " + c->getCalledFunction()->getName().str(), false;
+    if (r) c->replaceAllUsesWith(r);
+    c->eraseFromParent(); // lifetime markers, assumptions, prefetches: hints
+  }
+  return true;
+}
+
+} // namespace mcl

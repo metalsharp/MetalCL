@@ -1,0 +1,108 @@
+// OpenCL C and SPIR-V to LLVM IR for the spir64 target.
+#include "internal.h"
+#include "LLVMSPIRVLib/LLVMSPIRVLib.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticOptions.h"
+#include "clang/CodeGen/CodeGenAction.h"
+#include "clang/Frontend/CompilerInstance.h"
+#include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Frontend/TextDiagnosticPrinter.h"
+#include "clang/Lex/PreprocessorOptions.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/VirtualFileSystem.h"
+#include <sstream>
+
+extern "C" const char mcl_opencl_c_base_h[];
+extern "C" const unsigned mcl_opencl_c_base_h_size;
+
+namespace mcl {
+
+// Extensions and features, by the first OpenCL C version that has them. The same list is
+// what the runtime reports (runtime/device.mm); tests/host checks that the two agree.
+static const char kExtensions[] =
+    "+cl_khr_byte_addressable_store,+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,"
+    "+cl_khr_local_int32_base_atomics,+cl_khr_local_int32_extended_atomics,+cl_khr_fp16,+cl_khr_3d_image_writes,"
+    "+cl_khr_depth_images,+cl_khr_extended_bit_ops,+cl_khr_integer_dot_product,+cl_khr_subgroups,"
+    "+cl_khr_subgroup_ballot,+cl_khr_subgroup_clustered_reduce,+cl_khr_subgroup_extended_types,"
+    "+cl_khr_subgroup_non_uniform_arithmetic,+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_rotate,"
+    "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_ext_float_atomics,+cles_khr_int64";
+static const char kFeatures[] =
+    ",+__opencl_c_3d_image_writes,+__opencl_c_atomic_order_acq_rel,+__opencl_c_atomic_order_seq_cst,"
+    "+__opencl_c_atomic_scope_device,+__opencl_c_images,+__opencl_c_int64,+__opencl_c_read_write_images,"
+    "+__opencl_c_subgroups,+__opencl_c_integer_dot_product_input_4x8bit,"
+    "+__opencl_c_integer_dot_product_input_4x8bit_packed,+__opencl_c_ext_fp32_global_atomic_add,"
+    "+__opencl_c_ext_fp32_global_atomic_min_max,+__opencl_c_ext_fp32_local_atomic_add,"
+    "+__opencl_c_ext_fp32_local_atomic_min_max";
+
+std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::string &source, const BuildOptions &opt,
+                                            const std::vector<std::pair<std::string, std::string>> &headers,
+                                            std::string &log) {
+  std::string std_ = opt.cl_std.empty() ? "CL1.2" : opt.cl_std;
+  bool v3 = std_[2] == '3';
+  std::string exts = std::string("-cl-ext=-all,") + kExtensions + (v3 ? kFeatures : "");
+  std::vector<std::string> args = {"-triple", "spir64-unknown-unknown", "-emit-llvm-bc", "-disable-llvm-passes", "-O2",
+                                   "-x", "cl", "-cl-std=" + std_, exts, "-fdeclare-opencl-builtins",
+                                   "-finclude-default-header", "-internal-isystem", "/__mcl/include", "-nobuiltininc",
+                                   "-cl-kernel-arg-info", "-ffp-contract=on", "-fno-validate-pch", "-disable-free",
+                                   "-main-file-name", "program.cl", "-D__OPENCL_VERSION__=310", "-DCL_VERSION_3_1=310",
+                                   "-U__SPIR__", "-U__SPIR64__", "-D__METALCL__=1", "-Wno-unused-command-line-argument",
+                                   // OpenCL 1.x programs commonly declare prototypes loosely.
+                                   "-Wno-error=implicit-function-declaration",
+                                   // Clang checks %f against double even where there is none.
+                                   "-Wno-format"};
+  if (v3) {
+    args.push_back("-D__opencl_c_int64=1");
+    args.push_back("-D__opencl_c_ext_fp32_global_atomic_load_store=1");
+    args.push_back("-D__opencl_c_ext_fp32_local_atomic_load_store=1");
+  }
+  args.insert(args.end(), opt.clang.begin(), opt.clang.end());
+  args.push_back("program.cl");
+
+  std::vector<const char *> argv;
+  for (auto &a : args) argv.push_back(a.c_str());
+
+  llvm::raw_string_ostream os(log);
+  clang::DiagnosticOptions diagOpts;
+  auto *printer = new clang::TextDiagnosticPrinter(os, diagOpts);
+  // Real files stay visible, for -I; ours come first.
+  auto mem = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+  mem->addFile("/__mcl/include/opencl-c-base.h", 0,
+               llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(mcl_opencl_c_base_h, mcl_opencl_c_base_h_size), "", false));
+  for (auto &h : headers) mem->addFile("/__mcl/user/" + h.first, 0, llvm::MemoryBuffer::getMemBufferCopy(h.second));
+  auto vfs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
+  vfs->pushOverlay(mem);
+
+  auto inv = std::make_shared<clang::CompilerInvocation>();
+  auto diags = clang::CompilerInstance::createDiagnostics(*vfs, diagOpts, printer, true);
+  if (!clang::CompilerInvocation::CreateFromArgs(*inv, argv, *diags)) return nullptr;
+  if (!headers.empty())
+    inv->getHeaderSearchOpts().AddPath("/__mcl/user", clang::frontend::Quoted, false, true);
+  inv->getPreprocessorOpts().addRemappedFile("program.cl", llvm::MemoryBuffer::getMemBufferCopy(source).release());
+
+  clang::CompilerInstance ci(inv);
+  ci.setVirtualFileSystem(vfs);
+  ci.setDiagnostics(diags);
+  ci.createFileManager();
+  clang::EmitLLVMOnlyAction action(&ctx);
+  if (!ci.ExecuteAction(action) || diags->hasErrorOccurred()) return nullptr;
+  return action.takeModule();
+}
+
+std::unique_ptr<llvm::Module> translateSpirv(llvm::LLVMContext &ctx, const std::string &il,
+                                             const std::vector<std::pair<uint32_t, uint64_t>> &spec, std::string &log) {
+  SPIRV::TranslatorOpts opts(SPIRV::VersionNumber::MaximumVersion);
+  opts.enableAllExtensions();
+  opts.setGenKernelArgNameMDEnabled(true);
+  opts.setDesiredBIsRepresentation(SPIRV::BIsRepresentation::OpenCL20);
+  for (auto &s : spec) opts.setSpecConst(s.first, s.second);
+  std::istringstream in(il);
+  llvm::Module *m = nullptr;
+  std::string err;
+  if (!llvm::readSpirv(ctx, opts, in, m, err) || !m) {
+    log += "error: invalid SPIR-V: " + err + "\n";
+    return nullptr;
+  }
+  return std::unique_ptr<llvm::Module>(m);
+}
+
+} // namespace mcl

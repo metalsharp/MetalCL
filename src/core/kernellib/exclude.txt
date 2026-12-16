@@ -1,0 +1,8 @@
+# libclc sources that MetalCL replaces. One path (under lib/generic) or directory per line.
+async             # ours shares the copy between the work-items (generated)
+collective        # need threadgroup memory
+mem_fence         # sync.cl
+synchronization   # sync.cl
+subgroup          # generated, from Metal's SIMD-group functions
+workitem          # workitem.cl
+atomic/atomic_work_item_fence.cl
