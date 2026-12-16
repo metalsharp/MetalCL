@@ -134,6 +134,8 @@ struct _cl_device_id : mcl::Object<mcl::Magic::Device> {
   std::vector<id<MTLSamplerState>> sampler_states;
   id<MTLComputePipelineState> fill; // clEnqueueFillBuffer
   std::once_flag fill_once;
+  bool svm = false; // see offersSvm
+  std::once_flag svm_once;
 };
 
 struct _cl_context : mcl::Object<mcl::Magic::Context> {
@@ -160,7 +162,9 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   void commitResidency();
   id<MTLBuffer> staging(size_t size, bool visible = false); // shared memory, recycled
   void recycle(id<MTLBuffer> b);
-  const Svm *findSvm(const void *p);
+  std::optional<Svm> findSvm(const void *p);
+  void freeSvm(void *p);
+  void freeAllSvm();
 };
 
 namespace mcl {
@@ -288,7 +292,6 @@ struct _cl_kernel : mcl::Object<mcl::Magic::Kernel> {
   const mcl::KernelInfo *info = nullptr;
   id<MTLComputePipelineState> pipeline;
   std::vector<mcl::ArgValue> args;
-  std::vector<void *> svm_ptrs;
   std::mutex lock;
   ~_cl_kernel() { if (program) program->kernels--; }
 };
@@ -394,7 +397,11 @@ extern const char kDeviceExtensions[], kPlatformExtensions[];
 
 // memory.mm
 cl_int checkMemFlags(cl_mem_flags &f, const void *host_ptr);
+cl_int fillBuffer(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t size, const void *pattern, size_t ps, const Event &e, cl_uint n, const cl_event *l, cl_event *ev);
 void hostCopy(uint8_t *dst, size_t dr, size_t ds, const uint8_t *src, size_t sr, size_t ss, const size_t region[3]);
+
+// svm.mm
+bool offersSvm(cl_device_id d);
 
 // image.mm
 MTLPixelFormat pixelFormat(const cl_image_format &f, size_t *pixel);

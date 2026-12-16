@@ -49,7 +49,7 @@ done
 for arch in arm64 x86_64; do
     cd "$W/install"
     set -- llvm-$arch/include llvm-$arch/lib llvm-$arch/bin/clang llvm-$arch/bin/clang-23
-    for t in llvm-as llvm-link opt; do set -- "$@" llvm-$arch/bin/$t; done
+    for t in llvm-as llvm-nm llvm-split opt; do set -- "$@" llvm-$arch/bin/$t; done
     tar -cJf "$W/dist/llvm-$arch.tar.xz" "$@"
 done
 (cd "$W/dist" && shasum -a 256 llvm-*.tar.xz > SHA256SUMS.txt)

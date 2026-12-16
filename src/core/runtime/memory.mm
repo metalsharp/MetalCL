@@ -35,6 +35,10 @@ static bool allocate(cl_mem m, void *host_ptr) {
   id<MTLDevice> d = m->context->mtl();
   if (m->flags & CL_MEM_USE_HOST_PTR) {
     m->host_ptr = host_ptr;
+    if (auto s = m->context->findSvm(host_ptr)) {
+      m->buffer = s->buffer, m->offset = (uint8_t *)host_ptr - (uint8_t *)s->base, m->svm = host_ptr;
+      return true;
+    }
     uintptr_t page = vm_kernel_page_size, p = (uintptr_t)host_ptr, start = p & ~(page - 1), end = (p + m->size + page - 1) & ~(page - 1);
     if (p % 16 == 0) m->buffer = [d newBufferWithBytesNoCopy:(void *)start length:end - start options:kOptions deallocator:nil];
     if (m->buffer) m->offset = p - start;
@@ -71,6 +75,8 @@ static cl_mem makeBuffer(cl_context c, const cl_mem_properties *props, cl_mem_fl
   if (e == CL_INVALID_VALUE) return fail(e);
   if (!size || size > c->devices[0]->max_alloc) return fail(CL_INVALID_BUFFER_SIZE);
   if (e) return fail(e);
+  if (flags & CL_MEM_USE_HOST_PTR)
+    if (auto s = c->findSvm(host_ptr); s && size > s->size - ((uint8_t *)host_ptr - (uint8_t *)s->base)) return fail(CL_INVALID_BUFFER_SIZE);
   auto *m = new _cl_mem;
   m->context = Ref<_cl_context>(c);
   m->flags = flags, m->size = size;
@@ -312,7 +318,7 @@ static void fillHost(uint8_t *p, size_t size, const std::vector<uint8_t> &pat) {
   memcpy(p, pat.data(), k);
   for (; k < size; k *= 2) memcpy(p + k, p, std::min(k, size - k));
 }
-static cl_int fill(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t size, const void *pattern, size_t ps, const Event &e, cl_uint n, const cl_event *l, cl_event *ev) {
+cl_int mcl::fillBuffer(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t size, const void *pattern, size_t ps, const Event &e, cl_uint n, const cl_event *l, cl_event *ev) {
   std::vector<uint8_t> pat((const uint8_t *)pattern, (const uint8_t *)pattern + ps);
   auto *c = q->context.get();
   if (size <= 256 << 10) e->direct = [=] { fillHost((uint8_t *)b.contents + at, size, pat); };
@@ -339,7 +345,7 @@ API cl_int CL_API_CALL clEnqueueFillBuffer(cl_command_queue q, cl_mem m, const v
     Event e = newCommand(q, CL_COMMAND_FILL_BUFFER);
     e->mems.push_back(Ref<_cl_mem>(m));
     if (!size) return submit(e, n, l, ev);
-    return fill(q, m->buffer, m->offset + off, size, p, ps, e, n, l, ev);
+    return fillBuffer(q, m->buffer, m->offset + off, size, p, ps, e, n, l, ev);
   }
 }
 
@@ -356,7 +362,7 @@ API void *CL_API_CALL clEnqueueMapBuffer(cl_command_queue q, cl_mem m, cl_bool b
     return fail(CL_INVALID_OPERATION);
   @autoreleasepool {
     Mapping map{};
-    map.ptr = (m->shadow ? (uint8_t *)m->host_ptr : m->contents()) + off;
+    map.ptr = (m->host_ptr ? (uint8_t *)m->host_ptr : m->contents()) + off;
     map.offset = off, map.size = size, map.flags = f;
     {
       std::lock_guard lock(g_lock);
@@ -413,22 +419,7 @@ API cl_int CL_API_CALL clEnqueueMigrateMemObjects(cl_command_queue q, cl_uint c,
   @autoreleasepool { return submit(newCommand(q, CL_COMMAND_MIGRATE_MEM_OBJECTS), n, l, ev); }
 }
 
-// --- Shared virtual memory -------------------------------------------------------------
-// Not offered (CL_DEVICE_SVM_CAPABILITIES is 0), so these report that, as 3.x specifies.
-
-API void *CL_API_CALL clSVMAlloc(cl_context, cl_svm_mem_flags, size_t, cl_uint) { return nullptr; }
-API void CL_API_CALL clSVMFree(cl_context, void *) {}
-API cl_int CL_API_CALL clEnqueueSVMFree(cl_command_queue q, cl_uint, void *[], void(CL_CALLBACK *)(cl_command_queue, cl_uint, void *[], void *), void *, cl_uint, const cl_event *, cl_event *) {
-  return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE;
-}
-API cl_int CL_API_CALL clEnqueueSVMMemcpy(cl_command_queue q, cl_bool, void *, const void *, size_t, cl_uint, const cl_event *, cl_event *) { return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE; }
-API cl_int CL_API_CALL clEnqueueSVMMemFill(cl_command_queue q, void *, const void *, size_t, size_t, cl_uint, const cl_event *, cl_event *) { return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE; }
-API cl_int CL_API_CALL clEnqueueSVMMap(cl_command_queue q, cl_bool, cl_map_flags, void *, size_t, cl_uint, const cl_event *, cl_event *) { return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE; }
-API cl_int CL_API_CALL clEnqueueSVMUnmap(cl_command_queue q, void *, cl_uint, const cl_event *, cl_event *) { return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE; }
-API cl_int CL_API_CALL clEnqueueSVMMigrateMem(cl_command_queue q, cl_uint, const void **, const size_t *, cl_mem_migration_flags, cl_uint, const cl_event *, cl_event *) { return valid(q) ? CL_INVALID_OPERATION : CL_INVALID_COMMAND_QUEUE; }
-API cl_int CL_API_CALL clSetKernelArgSVMPointer(cl_kernel k, cl_uint, const void *) { return valid(k) ? CL_INVALID_OPERATION : CL_INVALID_KERNEL; }
-
-// Nor are pipes.
+// Pipes are not offered.
 API cl_mem CL_API_CALL clCreatePipe(cl_context c, cl_mem_flags, cl_uint, cl_uint, const cl_pipe_properties *, cl_int *err) {
   if (err) *err = valid(c) ? CL_INVALID_OPERATION : CL_INVALID_CONTEXT;
   return nullptr;

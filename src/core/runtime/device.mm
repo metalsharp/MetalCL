@@ -250,7 +250,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_PARTITION_AFFINITY_DOMAIN: return l(0);
   case CL_DEVICE_PARTITION_TYPE: return i.bytes(nullptr, 0);
   case CL_DEVICE_REFERENCE_COUNT: return u(1);
-  case CL_DEVICE_SVM_CAPABILITIES: return l(0);
+  case CL_DEVICE_SVM_CAPABILITIES: return l(offersSvm(d) ? CL_DEVICE_SVM_COARSE_GRAIN_BUFFER : 0);
   case CL_DEVICE_PREFERRED_PLATFORM_ATOMIC_ALIGNMENT: case CL_DEVICE_PREFERRED_GLOBAL_ATOMIC_ALIGNMENT:
   case CL_DEVICE_PREFERRED_LOCAL_ATOMIC_ALIGNMENT: return u(0);
   case CL_DEVICE_MAX_NUM_SUB_GROUPS: return u(d->max_wg / 32);

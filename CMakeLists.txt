@@ -84,7 +84,7 @@ set_target_properties(MetalCLCompiler PROPERTIES INSTALL_NAME_DIR "@rpath")
 
 # --- Runtime ----------------------------------------------------------------------------
 set(RT ${CORE}/runtime)
-set(RUNTIME ${RT}/api.mm ${RT}/client.mm ${RT}/device.mm ${RT}/context.mm ${RT}/queue.mm ${RT}/memory.mm ${RT}/image.mm ${RT}/program.mm ${RT}/printf.cc ${RT}/cache.cc)
+set(RUNTIME ${RT}/api.mm ${RT}/client.mm ${RT}/device.mm ${RT}/context.mm ${RT}/queue.mm ${RT}/memory.mm ${RT}/svm.mm ${RT}/image.mm ${RT}/program.mm ${RT}/printf.cc ${RT}/cache.cc)
 add_custom_command(
   OUTPUT ${GEN}/dispatch.inc
   COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/gen/gen_dispatch.py ${CMAKE_SOURCE_DIR}/vendor/opencl-headers/CL/cl_icd.h ${RUNTIME} > ${GEN}/dispatch.inc

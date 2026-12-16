@@ -511,7 +511,6 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
   k->args[i] = std::move(n);
   return CL_SUCCESS;
 }
-API cl_int CL_API_CALL clSetKernelExecInfo(cl_kernel k, cl_kernel_exec_info, size_t, const void *) { return valid(k) ? CL_INVALID_OPERATION : CL_INVALID_KERNEL; }
 
 API cl_int CL_API_CALL clGetKernelInfo(cl_kernel k, cl_kernel_info q, size_t size, void *value, size_t *ret) {
   if (!valid(k)) return CL_INVALID_KERNEL;

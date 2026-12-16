@@ -5,6 +5,7 @@ using namespace mcl;
 
 _cl_context::~_cl_context() {
   for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
+  freeAllSvm();
 }
 
 // Residency sets are not safe to change from two threads.
@@ -50,14 +51,6 @@ void _cl_context::recycle(id<MTLBuffer> b) {
   std::lock_guard l(pool_lock);
   if (pool_bytes + b.length > (256 << 20)) return untrack(b);
   pool.insert({b.length, b}), pool_bytes += b.length;
-}
-
-const _cl_context::Svm *_cl_context::findSvm(const void *p) {
-  std::lock_guard l(g_lock);
-  auto i = svm.upper_bound((uintptr_t)p);
-  if (i == svm.begin()) return nullptr;
-  --i;
-  return (uintptr_t)p < i->first + i->second.size ? &i->second : nullptr;
 }
 
 static cl_context makeContext(const cl_context_properties *props, std::vector<cl_device_id> devices,
