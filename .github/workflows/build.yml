@@ -38,8 +38,10 @@ jobs:
 
       - name: Compile kernels (no GPU needed)
         run: |
+          mkdir metallibs
           for f in tests/host/kernels/*.cl; do
             echo "$f"
+            build/arm64/bin/mclc "$f" -cl-std=CL3.0 -o "metallibs/$(basename "$f" .cl).metallib" >/dev/null
             for arch in arm64 x86_64; do
               build/$arch/bin/mclc "$f" -cl-std=CL3.0
               build/$arch/bin/mclc "$f" -cl-std=CL3.0 -cl-fast-relaxed-math >/dev/null
@@ -61,8 +63,14 @@ jobs:
           path: build/*/lib/*.dylib
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: metallibs
+          path: metallibs
+          if-no-files-found: error
+
   run:
-    name: Run kernels on ${{ matrix.os }}
+    name: Metal pipelines on ${{ matrix.os }}
     needs: core
     strategy:
       fail-fast: false
@@ -74,18 +82,15 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: libraries
-          path: build
+          name: metallibs
+          path: metallibs
 
-      # The runners' GPU is a virtual one.
-      - name: Smoke test
-        env:
-          METALCL_LOG: 1
+      # The runners' GPU is a virtual one, which lacks what the runtime needs. It can still
+      # tell whether this macOS takes the Metal libraries.
+      - name: Build Metal pipelines
         run: |
-          sw_vers
-          system_profiler SPDisplaysDataType | head -20
-          clang -w -I vendor/opencl-headers tests/gpu/smoke.c -L build/arm64/lib -lMetalCL -Wl,-rpath,"$PWD/build/arm64/lib" -o smoke
-          ./smoke
+          clang -fobjc-arc -framework Foundation -framework Metal tests/gpu/metal/load.m -o load
+          ./load metallibs/*.metallib
 
   wine:
     name: Wine modules
