@@ -25,7 +25,7 @@ static const char kExtensions[] =
     "+cl_khr_depth_images,+cl_khr_extended_bit_ops,+cl_khr_integer_dot_product,+cl_khr_subgroups,"
     "+cl_khr_subgroup_ballot,+cl_khr_subgroup_clustered_reduce,+cl_khr_subgroup_extended_types,"
     "+cl_khr_subgroup_non_uniform_arithmetic,+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_rotate,"
-    "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_ext_float_atomics,+cles_khr_int64";
+    "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_ext_float_atomics";
 static const char kFeatures[] =
     ",+__opencl_c_3d_image_writes,+__opencl_c_atomic_order_acq_rel,+__opencl_c_atomic_order_seq_cst,"
     "+__opencl_c_atomic_scope_device,+__opencl_c_images,+__opencl_c_int64,+__opencl_c_read_write_images,"

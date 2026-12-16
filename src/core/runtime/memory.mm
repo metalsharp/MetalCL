@@ -48,8 +48,15 @@ static bool allocate(cl_mem m, void *host_ptr) {
   return true;
 }
 
-_cl_mem::~_cl_mem() {
+ArgMem::ArgMem(cl_mem o) : m(o) { if (o) o->arg_refs++; }
+ArgMem::~ArgMem() { if (m) m->arg_refs--; }
+
+void _cl_mem::announce() {
+  if (announced.exchange(true)) return;
   for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
+}
+_cl_mem::~_cl_mem() {
+  announce();
   if (owns) context->untrack(buffer);
   if (texture) context->untrack(texture);
   if (descriptor) context->untrack(descriptor);

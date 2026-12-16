@@ -184,6 +184,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
     if (!(flags & rw)) flags |= from->flags & rw;
     if (!(flags & hf)) flags |= from->flags & hf;
   }
+  if (flags & CL_MEM_KERNEL_READ_AND_WRITE) return fail(CL_INVALID_VALUE); // only for clGetSupportedImageFormats
   cl_int e = checkMemFlags(flags, host);
   if (e) return fail(e);
   const Format *fmt = findFormat(*f);

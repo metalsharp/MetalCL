@@ -7,6 +7,9 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/Linker.h"
 #include "LLVMSPIRVLib/LLVMSPIRVLib.h"
+#include "llvm/ADT/StringExtras.h"
+#include <mach-o/ldsyms.h>
+#include <mach-o/loader.h>
 #include <sstream>
 
 extern "C" const char mcl_kernel_library[];
@@ -47,6 +50,14 @@ void dump(Module &m, const char *stage) {
   std::error_code ec;
   raw_fd_ostream os(std::string(dir) + "/" + std::to_string(n++) + "." + stage + ".ll", ec);
   if (!ec) m.print(os, nullptr);
+}
+
+// This library's LC_UUID: what one build compiled, another does not reuse.
+std::string buildId() {
+  auto *c = (const load_command *)(&_mh_dylib_header + 1);
+  for (uint32_t i = 0; i < _mh_dylib_header.ncmds; i++, c = (const load_command *)((const char *)c + c->cmdsize))
+    if (c->cmd == LC_UUID) return toHex(ArrayRef<uint8_t>(((const uuid_command *)c)->uuid, 16));
+  return "";
 }
 
 struct CompilerImpl final : Compiler {
@@ -120,7 +131,10 @@ struct CompilerImpl final : Compiler {
     return r;
   }
 
-  const char *version() override { return "MetalCL compiler " METALCL_VERSION " (LLVM " LLVM_VERSION_STRING ", AIR 2.7) " METALCL_BUILD_ID; }
+  const char *version() override {
+    static const std::string v = "MetalCL compiler " METALCL_VERSION " (LLVM " LLVM_VERSION_STRING ", AIR 2.7) " + buildId();
+    return v.c_str();
+  }
 };
 
 } // namespace

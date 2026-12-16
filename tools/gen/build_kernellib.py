@@ -17,6 +17,8 @@ OURS = os.path.join(ROOT, "src", "core", "kernellib")
 
 FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-nostdlib", "-cl-no-stdinc",
          "-cl-std=CL3.1", "-Xclang", "-cl-ext=-all,+cl_clang_storage_class_specifiers,+__cl_clang_function_pointers,+cl_khr_fp16,"
+         "+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,+cl_khr_local_int32_base_atomics,"
+         "+cl_khr_local_int32_extended_atomics,"
          "+cl_khr_3d_image_writes,+cl_khr_depth_images,+cl_khr_subgroups,+cl_khr_subgroup_extended_types,"
          "+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_ballot,+cl_khr_subgroup_non_uniform_arithmetic,"
          "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_khr_subgroup_clustered_reduce,"

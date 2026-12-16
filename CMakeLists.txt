@@ -72,7 +72,7 @@ add_library(MetalCLCompiler SHARED
   ${CORE}/compiler/compiler.cc ${CORE}/compiler/options.cc ${CORE}/compiler/frontend.cc ${CORE}/compiler/air_lower.cc
   ${CORE}/compiler/air_ops.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
 set_source_files_properties(${CORE}/compiler/metallib.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/${LLDG}/include;-I${CMAKE_SOURCE_DIR}/${LLDG}/common")
-target_compile_definitions(MetalCLCompiler PRIVATE METALCL_VERSION="${PROJECT_VERSION}" METALCL_BUILD_ID=__DATE__\ __TIME__)
+target_compile_definitions(MetalCLCompiler PRIVATE METALCL_VERSION="${PROJECT_VERSION}")
 foreach(t downgrade MetalCLCompiler)
   target_include_directories(${t} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
   target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti -fexceptions>)

@@ -53,7 +53,9 @@ template <class T> bool valid(T *o) { return o && o->magic == T::kMagic; }
 // Internal references. An object is destroyed when the last of either kind goes.
 template <class T> T *ref(T *o) { if (o) o->refs++; return o; }
 template <class T> void unref(T *o) {
-  if (o && --o->refs == 0) {
+  if (!o) return;
+  if constexpr (requires { o->releasing(); }) o->releasing();
+  if (--o->refs == 0) {
     o->magic = Magic::Dead;
     delete o;
   }
@@ -187,6 +189,11 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   size_t pixel = 0, row_pitch = 0, slice_pitch = 0;
   id<MTLBuffer> descriptor; // mcl::ImageDescriptor
 
+  std::atomic<int> arg_refs{0}; // the references that kernel arguments hold
+  std::atomic<bool> announced{false};
+  void announce(); // runs the destructor callbacks, once
+  void releasing() { if (int a = arg_refs; a && refs - 1 <= a) announce(); }
+
   ~_cl_mem();
   bool isImage() const { return type != CL_MEM_OBJECT_BUFFER && type != CL_MEM_OBJECT_PIPE; }
   uint8_t *contents() const { return (uint8_t *)buffer.contents + offset; }
@@ -231,10 +238,25 @@ struct _cl_program : mcl::Object<mcl::Magic::Program> {
 };
 
 namespace mcl {
+// A kernel argument does not keep a memory object alive as far as the application can tell:
+// its destructor callbacks run as if the kernel were not there. The memory itself stays, so
+// that a kernel enqueued too late still finds it.
+class ArgMem {
+  Ref<_cl_mem> m;
+public:
+  ArgMem() = default;
+  explicit ArgMem(cl_mem o);
+  ArgMem(const ArgMem &r) : ArgMem(r.m.get()) {}
+  ArgMem &operator=(ArgMem r) noexcept { std::swap(m, r.m); return *this; }
+  ~ArgMem();
+  const Ref<_cl_mem> &ref() const { return m; }
+  cl_mem operator->() const { return m.get(); }
+  explicit operator bool() const { return (bool)m; }
+};
 struct ArgValue {
   bool set = false;
   std::vector<uint8_t> pod;
-  Ref<_cl_mem> mem;
+  ArgMem mem;
   Ref<_cl_sampler> sampler;
   size_t local = 0;
   uint64_t address = 0; // SVM or NULL

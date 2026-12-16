@@ -17,7 +17,7 @@ const char kDeviceExtensions[] =
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroups cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
-    "cl_khr_suggested_local_work_size cl_khr_icd cl_ext_float_atomics cles_khr_int64";
+    "cl_khr_suggested_local_work_size cl_khr_icd cl_ext_float_atomics";
 const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
                                    "cl_khr_il_program cl_khr_suggested_local_work_size";
 
@@ -153,7 +153,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   auto l = [&](cl_ulong v) { return i.put(v); };
   auto versions = [&](std::initializer_list<cl_name_version> v) { return i.list(std::vector<cl_name_version>(v)); };
   switch (q) {
-  case CL_DEVICE_TYPE: return l(CL_DEVICE_TYPE_GPU | (d->default_device ? CL_DEVICE_TYPE_DEFAULT : 0));
+  case CL_DEVICE_TYPE: return l(CL_DEVICE_TYPE_GPU);
   case CL_DEVICE_VENDOR_ID: return u(0x106b);
   case CL_DEVICE_MAX_COMPUTE_UNITS: return u(d->units);
   case CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS: return u(3);
@@ -226,7 +226,9 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
       }
     return i.list(v);
   }
-  case CL_DEVICE_LATEST_CONFORMANCE_VERSION_PASSED: return i.put("");
+    // The format is fixed. Year 0 stands for "none", as in Mesa: no official submission exists.
+  case CL_DEVICE_LATEST_CONFORMANCE_VERSION_PASSED: return i.put("v0000-01-01-00");
+  case CL_DEVICE_OPENCL_C_NUMERIC_VERSION_KHR: return i.put<cl_version>(CL_MAKE_VERSION(1, 2, 0));
   case CL_DEVICE_EXTENSIONS: return i.put(kDeviceExtensions);
   case CL_DEVICE_EXTENSIONS_WITH_VERSION: return i.list(extensionList(kDeviceExtensions));
   case CL_DEVICE_IL_VERSION: return i.put("SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 SPIR-V_1.4 SPIR-V_1.5 SPIR-V_1.6");
@@ -293,7 +295,7 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
   static const cl_uint caps[] = {
       SpvCapabilityAddresses, SpvCapabilityLinkage, SpvCapabilityKernel, SpvCapabilityVector16,
       SpvCapabilityFloat16Buffer, SpvCapabilityFloat16, SpvCapabilityInt64, SpvCapabilityImageBasic,
-      SpvCapabilityImageReadWrite, SpvCapabilityGroups, SpvCapabilityInt16, SpvCapabilityInt8,
+      SpvCapabilityImageReadWrite, SpvCapabilityGroups, SpvCapabilitySubgroupDispatch, SpvCapabilityUniformDecoration, SpvCapabilityInt16, SpvCapabilityInt8,
       SpvCapabilitySampled1D, SpvCapabilityImage1D, SpvCapabilitySampledBuffer, SpvCapabilityImageBuffer,
       SpvCapabilityLiteralSampler, SpvCapabilityGroupNonUniform, SpvCapabilityGroupNonUniformVote, SpvCapabilityGroupNonUniformArithmetic,
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,

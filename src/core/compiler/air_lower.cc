@@ -284,12 +284,26 @@ bool holdsPointer(Constant *c) {
   return any_of(c->operands(), [](const Use &u) { return isa<Constant>(u.get()) && holdsPointer(cast<Constant>(u.get())); });
 }
 
+// Whether the program can see the address itself.
+bool addressTaken(const Value *p, SmallPtrSetImpl<const Value *> &seen) {
+  return any_of(p->uses(), [&](const Use &u) {
+    const User *x = u.getUser();
+    if (isa<PtrToIntInst>(x) || isa<CallBase>(x)) return !isa<IntrinsicInst>(x);
+    if (auto *s = dyn_cast<StoreInst>(x)) return s->getValueOperand() == p;
+    if (auto *c = dyn_cast<ConstantExpr>(x); c && c->getOpcode() == Instruction::PtrToInt) return true;
+    if (!x->getType()->isPointerTy() || !seen.insert(x).second) return false;
+    return !isa<LoadInst>(x) && addressTaken(x, seen);
+  });
+}
+
 // Variables in global memory live in a buffer of the program's, and so does constant data
-// that holds addresses, with everything it points to: Metal cannot relocate it.
+// that holds addresses, with everything it points to: Metal cannot relocate it. Metal also
+// aligns its own constants to 32 bytes at most, which shows only if the address is looked at.
 bool Lower::collectGlobals() {
   std::vector<GlobalVariable *> work;
   for (GlobalVariable &g : M.globals())
-    if (g.getAddressSpace() == kDevice || (g.getAddressSpace() == kConstant && g.hasInitializer() && holdsPointer(g.getInitializer())))
+    if (SmallPtrSet<const Value *, 8> seen; g.getAddressSpace() == kDevice || (g.getAddressSpace() == kConstant && g.hasInitializer() &&
+        (holdsPointer(g.getInitializer()) || (g.getAlign().valueOrOne() > 32 && addressTaken(&g, seen)))))
       work.push_back(&g);
   const DataLayout &dl = M.getDataLayout();
   uint64_t size = 0;

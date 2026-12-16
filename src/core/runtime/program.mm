@@ -472,13 +472,11 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
     break;
   case ArgKind::Local:
     if (v) return CL_INVALID_ARG_VALUE;
-    if (!size) return CL_INVALID_ARG_SIZE;
-    n.local = size;
+    n.local = size; // zero is valid since 3.1
     break;
   case ArgKind::Sampler: {
-    if (!v) return CL_INVALID_ARG_VALUE;
     if (size != sizeof(cl_sampler)) return CL_INVALID_ARG_SIZE;
-    cl_sampler s = *(const cl_sampler *)v;
+    cl_sampler s = v ? *(const cl_sampler *)v : nullptr;
     if (!valid(s)) return CL_INVALID_SAMPLER;
     n.sampler = Ref<_cl_sampler>(s);
     break;
@@ -490,14 +488,13 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
     cl_mem m = v ? *(const cl_mem *)v : nullptr;
     if (a.kind == ArgKind::Image) {
       if (!v) return CL_INVALID_ARG_VALUE;
-      if (!valid(m)) return CL_INVALID_MEM_OBJECT;
-      if (!m->isImage()) return CL_INVALID_ARG_VALUE;
+      if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
       bool rd = a.access_qualifier == CL_KERNEL_ARG_ACCESS_READ_ONLY, wr = a.access_qualifier == CL_KERNEL_ARG_ACCESS_WRITE_ONLY;
       if ((!rd && m->flags & CL_MEM_READ_ONLY) || (!wr && m->flags & CL_MEM_WRITE_ONLY)) return CL_INVALID_ARG_VALUE;
     } else if (m && (!valid(m) || m->isImage())) {
       return CL_INVALID_MEM_OBJECT;
     }
-    n.mem = Ref<_cl_mem>(m);
+    n.mem = ArgMem(m);
     break;
   }
   default: return CL_INVALID_ARG_VALUE;
@@ -692,10 +689,10 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
       case ArgKind::Pod: memcpy(&root[a.offset], v.pod.data(), v.pod.size()); break;
       case ArgKind::Local: put(locals[nl++]); break;
       case ArgKind::Sampler: put(v.sampler->bits); break;
-      case ArgKind::Image: put((uint64_t)v.mem->descriptor.gpuAddress); e->mems.push_back(v.mem); break;
+      case ArgKind::Image: put((uint64_t)v.mem->descriptor.gpuAddress); e->mems.push_back(v.mem.ref()); break;
       default:
         put(v.mem ? v.mem->address() : v.address);
-        if (v.mem) e->mems.push_back(v.mem);
+        if (v.mem) e->mems.push_back(v.mem.ref());
       }
     }
   }

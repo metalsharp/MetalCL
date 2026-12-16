@@ -1,5 +1,6 @@
 // Prints what kernels wrote with printf.
 #include "../compiler/compiler.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,13 +14,15 @@ static float halfToFloat(uint16_t h) {
 }
 
 // One argument component, read as the conversion wants it.
-static void number(std::string &out, const std::string &spec, char conv, const PrintfArg &a, uint64_t raw) {
+static void number(std::string &out, const std::string &spec, const std::string &mod, char conv, const PrintfArg &a, uint64_t raw) {
   char buf[512];
   if (strchr("diouxXc", conv)) {
     std::string s = spec;
     bool sign = conv == 'd' || conv == 'i';
     uint64_t v = raw;
-    if (a.elem_size < 8) v = sign ? (uint64_t)((int64_t)(raw << (64 - 8 * a.elem_size)) >> (64 - 8 * a.elem_size)) : raw & ((1ull << (8 * a.elem_size)) - 1);
+    // h and hh narrow what was promoted to int.
+    unsigned bytes = std::min<unsigned>(a.elem_size, mod == "hh" ? 1 : mod == "h" ? 2 : 8);
+    if (bytes < 8) v = sign ? (uint64_t)((int64_t)(raw << (64 - 8 * bytes)) >> (64 - 8 * bytes)) : raw & ((1ull << (8 * bytes)) - 1);
     if (conv == 'c') s += 'c', snprintf(buf, sizeof buf, s.c_str(), (int)v);
     else s += "ll", s += conv, snprintf(buf, sizeof buf, s.c_str(), (long long)v);
   } else {
@@ -47,7 +50,9 @@ static void format(std::string &out, const Program &p, const PrintfFormat &f, co
     while (*s && strchr("0123456789.", *s)) s++;
     std::string spec(start, s);
     if (*s == 'v') for (s++; *s >= '0' && *s <= '9'; s++) {}
-    while (*s && strchr("hlL", *s)) s++;
+    const char *m = s;
+    while (*s && strchr("hlLjzt", *s)) s++;
+    std::string mod(m, s);
     char conv = *s ? *s++ : 0;
     if (!conv) break;
     if (arg >= f.args.size()) return;
@@ -70,7 +75,7 @@ static void format(std::string &out, const Program &p, const PrintfFormat &f, co
       if (i) out += ',';
       if (conv == 'p') { char b[32]; snprintf(b, sizeof b, "0x%llx", (unsigned long long)raw); out += b; }
       else if (conv == 's') out += "(null)"; // not a literal: the host cannot read it
-      else number(out, spec, conv, a, raw);
+      else number(out, spec, mod, conv, a, raw);
     }
   }
 }
