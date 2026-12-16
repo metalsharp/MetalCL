@@ -8,3 +8,18 @@ workitem          # workitem.cl
 atomic/atomic_work_item_fence.cl
 atomic/atomic_compare_exchange_strong.cl # compare_exchange.cl
 atomic/atomic_compare_exchange_weak.cl
+opencl/math/powr.cl   # pow.cl
+opencl/math/pown.cl   # pow.cl
+opencl/math/rootn.cl
+opencl/math/native_cos.cl
+opencl/math/native_exp.cl
+opencl/math/native_exp2.cl
+opencl/math/native_exp10.cl
+opencl/math/native_log.cl
+opencl/math/native_log2.cl
+opencl/math/native_log10.cl
+opencl/math/native_powr.cl
+opencl/math/native_rsqrt.cl
+opencl/math/native_sin.cl
+opencl/math/native_sqrt.cl
+opencl/math/native_tan.cl

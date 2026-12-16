@@ -57,12 +57,20 @@ def run(job, env, out, limit):
     with open(log, "w") as f:
         p = subprocess.Popen([*WINE, binary, *args], env=e, stdout=f, stderr=subprocess.STDOUT,
                              cwd=os.path.dirname(binary), start_new_session=True)
-        try:
-            code = p.wait(limit)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
-            code = "timeout"
+        # The results are written last. A process that is still there a minute later hangs at
+        # its end, which is recorded too.
+        while True:
+            try:
+                code = p.wait(5)
+                break
+            except subprocess.TimeoutExpired:
+                done = os.path.exists(js) and time.time() - os.path.getmtime(js) > 60
+                if not done and time.time() - t < limit:
+                    continue
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+                code = "hang at exit" if done else "timeout"
+                break
     res = {}
     if os.path.exists(js):
         try:

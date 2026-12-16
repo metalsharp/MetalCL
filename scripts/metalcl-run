@@ -13,7 +13,8 @@ while test -L "$self"; do
     link=$(readlink "$self")
     case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
-ROOT=$(cd "$(dirname "$self")/.." && pwd)
+# METALCL_ROOT: a path that stays the same across updates, for --relink (Homebrew).
+ROOT=${METALCL_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}
 FRAMEWORKS=$ROOT/Frameworks
 APPLE=/System/Library/Frameworks/OpenCL.framework/Versions/A/OpenCL
 test -d "$FRAMEWORKS/OpenCL.framework" || { echo "no OpenCL.framework in $FRAMEWORKS" >&2; exit 1; }

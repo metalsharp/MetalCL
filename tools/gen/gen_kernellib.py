@@ -313,6 +313,58 @@ def metal_math(name, public):
     return "\n".join(o)
 
 
-FILES = {"subgroup.cl": subgroup, "async.cl": async_copy, "dot_product.cl": dot_product, "image.cl": image, "image_air.ll": image_air,
+# Functions that Metal lacks, or has with another sign of zero, made from its functions. libclc's
+# versions are as accurate but cost two to three times as much. T is the type, F the function.
+MATH = {
+    "sinpi": (["sinpi"], "T r = M_sinpi(x); return r == 0.0f ? copysign((T)0.0f, x) : r;"),
+    "cospi": (["cospi"], "T r = M_cospi(x); return r == 0.0f ? (T)0.0f : r;"),
+    "tanpi": (["tanpi"], "T r = M_tanpi(x), n = floor(x); T sign = floor(n * 0.5f) * 2.0f == n ? (T)1.0f : (T)-1.0f; "
+                         "r = fabs(x - trunc(x)) == 0.5f ? copysign((T)INFINITY, sign) : r; return r == 0.0f && x == n ? copysign((T)0.0f, x * sign) : r;"),
+    # 1 + x = m * 2^k with m in [sqrt(1/2), sqrt(2)) and a remainder c; ln(m) by the series of atanh.
+    "log1p": ([], "T u = 1.0f + x, v = u - 1.0f, c = ((1.0f - (u - v)) + (x - v)) / u; "
+                  "I i = AS_I(u) - 0x3f3504f3, k = i >> 23; T n = CVT_T(k), f = k == 0 ? x : AS_T((i & 0x7fffff) + 0x3f3504f3) - 1.0f; "
+                  "c = k == 0 ? (T)0.0f : c; T s = f / (2.0f + f), z = s * s, h = 0.5f * f * f, "
+                  "r = z * fma(z, fma(z, fma(z, (T)0x1.f13c4cp-3f, (T)0x1.23d3dcp-2f), (T)0x1.999c26p-2f), (T)0x1.555554p-1f); "
+                  "r = n * 0x1.62e300p-1f - ((h - (s * (h + r) + (n * 0x1.2fefa2p-17f + c))) - f); "
+                  "r = x == -1.0f ? -(T)INFINITY : x < -1.0f ? (T)NAN : r; return x == 0.0f || x == INFINITY ? x : r;"),
+    # Scaled only where the squares would overflow or underflow.
+    "hypot": ([], "T a = fabs(x), b = fabs(y), t = fmax(a, b), s = t > 0x1p60f ? (T)0x1p-90f : t < 0x1p-40f ? (T)0x1p90f : (T)1.0f, "
+                  "i = t > 0x1p60f ? (T)0x1p90f : t < 0x1p-40f ? (T)0x1p-90f : (T)1.0f; "
+                  "a *= s; b *= s; return t == INFINITY ? t : sqrt(fma(a, a, b * b)) * i;"),
+}
+
+
+def native():
+    """Metal's fast versions."""
+    o = [HEAD]
+    for name in "cos exp exp2 exp10 log log2 log10 powr rsqrt sin sqrt tan".split():
+        n = 2 if name == "powr" else 1
+        for w in [1] + WIDTHS:
+            f = "float" if w == 1 else f"float{w}"
+            params = ", ".join(f"{f} {v}" for v in "xy"[:n])
+            o.append(f"__attribute__((const, nothrow)) {f} {name}{w}_({params}) AIR(\"mcl.fast.{name}.{w}\");")
+            o.append(f"CONSTFN {f} native_{name}({params}) {{ return {name}{w}_({', '.join('xy'[:n])}); }}")
+    return "\n".join(o)
+
+
+def metal_made(name):
+    """What programs call; other functions of libclc keep using its own."""
+    uses, body = MATH[name]
+    n = 2 if name == "hypot" else 1
+    o = [HEAD]
+    for w in [1] + WIDTHS:
+        f, h = ("float", "half") if w == 1 else (f"float{w}", f"half{w}")
+        for u in uses:
+            o.append(f"__attribute__((const, nothrow, overloadable)) {f} M_{u}({f}) AIR(\"mcl.math.{u}.{w}\");")
+        params = lambda t: ", ".join(f"{t} {v}" for v in "xy"[:n])
+        i = f.replace("float", "int")
+        o.append(f"#define T {f}\n#define I {i}\n#define CVT_T convert_{f}\n#define AS_T as_{f}\n#define AS_I as_{i}\n"
+                 f"CONSTFN {f} {name}({params(f)}) {{ {body} }}\n#undef T\n#undef I\n#undef CVT_T\n#undef AS_T\n#undef AS_I")
+        o.append(f"CONSTFN {h} {name}({params(h)}) {{ return convert_{h}({name}({', '.join(f'convert_{f}({v})' for v in 'xy'[:n])})); }}")
+    return "\n".join(o)
+
+
+FILES = {"subgroup.cl": subgroup, "async.cl": async_copy, "dot_product.cl": dot_product, "image.cl": image, "image_air.ll": image_air, "native.cl": native,
+         **{f"{name}.cl": (lambda name=name: metal_made(name)) for name in MATH},
          **{f"clc_{name}.cl": (lambda name=name: metal_math(name, False)) for name in METAL_MATH},
-         **{f"{name}.cl": (lambda name=name: metal_math(name, True)) for name in METAL_MATH}}
+         **{f"{name}.cl": (lambda name=name: metal_math(name, True)) for name in METAL_MATH if name not in ("pow", "powr")}}

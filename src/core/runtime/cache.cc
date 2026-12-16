@@ -1,5 +1,9 @@
 // Compiled programs on disk, and the form they take there and in program binaries.
 #include "../compiler/compiler.h"
+#include <ctime>
+#include <pthread.h>
+#include <mutex>
+#include <memory>
 #include <atomic>
 #include <algorithm>
 #include <cstdlib>
@@ -83,29 +87,59 @@ static const std::string &directory() {
     const char *off = getenv("METALCL_CACHE"), *d = getenv("METALCL_CACHE_DIR"), *home = getenv("HOME");
     if (off && !strcmp(off, "0")) return std::string();
     std::string s = d ? d : home ? std::string(home) + "/Library/Caches/MetalCL" : std::string();
-    if (s.empty()) return s;
-    mkdir(s.c_str(), 0700);
-    // Drop the least recently used files when there is too much.
-    struct File { std::string path; uint64_t size; time_t used; };
-    std::vector<File> files;
-    uint64_t total = 0;
-    if (DIR *dp = opendir(s.c_str())) {
-      while (dirent *e = readdir(dp)) {
-        std::string name = e->d_name, path = s + "/" + name;
-        struct stat st;
-        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".mcl") || stat(path.c_str(), &st)) continue;
-        files.push_back({path, (uint64_t)st.st_size, st.st_mtime}), total += st.st_size;
-      }
-      closedir(dp);
-    }
-    std::sort(files.begin(), files.end(), [](auto &a, auto &b) { return a.used < b.used; });
-    for (auto &f : files) {
-      if (total <= kMaxBytes) break;
-      unlink(f.path.c_str()), total -= f.size;
-    }
+    if (!s.empty()) mkdir(s.c_str(), 0700);
     return s;
   }();
   return dir;
+}
+
+// Drops the least recently used files when there is too much, and what interrupted writers left.
+static void sweep(const std::string &dir) {
+  struct File { std::string path; uint64_t size; time_t used; };
+  std::vector<File> files;
+  uint64_t total = 0;
+  time_t now = time(nullptr);
+  DIR *dp = opendir(dir.c_str());
+  if (!dp) return;
+  while (dirent *e = readdir(dp)) {
+    std::string name = e->d_name, path = dir + "/" + name;
+    size_t at = name.find(".mcl");
+    struct stat st;
+    if (at == std::string::npos || stat(path.c_str(), &st)) continue;
+    if (at + 4 == name.size()) files.push_back({path, (uint64_t)st.st_size, st.st_mtime}), total += st.st_size;
+    else if (now - st.st_mtime > 86400) unlink(path.c_str());
+  }
+  closedir(dp);
+  if (total <= kMaxBytes) return;
+  std::sort(files.begin(), files.end(), [](auto &a, auto &b) { return a.used < b.used; });
+  // A bit below the limit, so that the next time is not soon.
+  for (auto &f : files) {
+    if (total <= kMaxBytes - kMaxBytes / 8) break;
+    if (!unlink(f.path.c_str())) total -= f.size;
+  }
+}
+
+// With tens of thousands of files that takes long enough to notice, so it is done beside the
+// program, once an hour at most among all programs.
+static void sweepSometimes() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::string mark = directory() + "/swept";
+    struct stat st;
+    if (!stat(mark.c_str(), &st) && time(nullptr) - st.st_mtime < 3600) return;
+    int fd = open(mark.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    futimes(fd, nullptr);
+    close(fd);
+    pthread_t t;
+    if (!pthread_create(&t, nullptr, [](void *p) -> void * {
+          std::unique_ptr<std::string> dir((std::string *)p);
+          pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+          sweep(*dir);
+          return nullptr;
+        }, new std::string(directory())))
+      pthread_detach(t);
+  });
 }
 
 bool cacheLoad(const std::string &key, Result &r) {
@@ -140,6 +174,7 @@ void cacheStore(const std::string &key, const Result &r) {
   bool ok = write(fd, w.s.data(), w.s.size()) == (ssize_t)w.s.size();
   close(fd);
   if (!ok || rename(tmp.c_str(), path.c_str())) unlink(tmp.c_str());
+  sweepSometimes();
 }
 
 } // namespace mcl

@@ -689,6 +689,13 @@ bool Lower::run() {
   replaceOpaqueTypes();
   lowerHelpers();
   defineConversions(M);
+  if (Function *f = M.getFunction("mcl.is_fast")) { // asked by the kernel library
+    for (User *u : make_early_inc_range(f->users())) {
+      u->replaceAllUsesWith(ConstantInt::get(f->getReturnType(), O.fast_math));
+      cast<Instruction>(u)->eraseFromParent();
+    }
+    f->eraseFromParent();
+  }
   optimize();
   if (!inlineAll() || !moveConstants() || !checkCalls()) return false;
 

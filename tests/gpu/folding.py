@@ -25,6 +25,7 @@ def kernel(name, calls):
 for f in ONE:
     kernel("k_" + f, [e for i, v in enumerate(V1) for e in (f"{f}((float4)(x, x, x, {v}))", f"{f}((float4)(x, x, x, in[{i}]))")])
 for f in TWO:
-    kernel("k_" + f, [e for i, v in enumerate(V2) for j, w in enumerate(V2) for e in
+    kernel("k_" + f, [e for i, v in enumerate(V2) for j, w in enumerate(V2)
+                      if not (f == "native_powr" and v[0] == "-") for e in  # undefined
                       (f"{f}((float4)(x, x, x, {v}), (float4)(x, x, 0.159f, {w}))",
                        f"{f}((float4)(x, x, x, in[{len(V1) + i}]), (float4)(x, x, 0.159f, in[{len(V1) + j}]))")])

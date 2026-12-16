@@ -41,3 +41,7 @@ The script's first lines say what it changes.
 ## Limits
 
 32-bit programs can use up to 2 GB, with 512 MB in one buffer, because the program must be able to address it. They have no shared virtual memory.
+
+## Known problems outside MetalCL
+
+- In MetalSharp's arm64 Wine (seen in MetalSharp 1.14.0), a 32-bit program occasionally does not end after its last window closes or `main` returns. It happens without OpenCL too: FEX's 32-bit layer waits for a lock that a thread held when Windows ended it. Programs with 64 bits and x86_64 Wine are not affected.

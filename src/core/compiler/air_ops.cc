@@ -251,7 +251,7 @@ Value *hide(IRBuilder<> &b, Value *v) {
   return b.CreateBitCast(b.CreateXor(b.CreateBitCast(v, it), zero), t);
 }
 Value *callMath(Module &m, IRBuilder<> &b, StringRef name, bool fast, Type *t, SmallVector<Value *, 3> args) {
-  if (name == "pow" || name == "powr") args[1] = hide(b, args[1]);
+  if (name == "pow" || name == "powr") args[0] = hide(b, args[0]);
   return callAir(m, b, Twine(fast ? "air.fast_" : "air.") + name, t, args);
 }
 
