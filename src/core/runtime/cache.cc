@@ -1,5 +1,6 @@
 // Compiled programs on disk, and the form they take there and in program binaries.
 #include "../compiler/compiler.h"
+#include <atomic>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -132,7 +133,8 @@ void cacheStore(const std::string &key, const Result &r) {
   Writer w;
   w.io(m.log), w.io(m.bitcode), fields(w, m.program);
   // Written aside and renamed, so that a reader sees a whole file or none.
-  std::string path = directory() + "/" + key + ".mcl", tmp = path + "." + std::to_string(getpid());
+  static std::atomic<unsigned> n{0};
+  std::string path = directory() + "/" + key + ".mcl", tmp = path + "." + std::to_string(getpid()) + "." + std::to_string(n++);
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0) return;
   bool ok = write(fd, w.s.data(), w.s.size()) == (ssize_t)w.s.size();
