@@ -105,18 +105,23 @@ static id<MTLComputePipelineState> pipeline(Executable &x, const KernelInfo &k, 
 }
 
 // --- Program binaries ------------------------------------------------------------------
-// "MCLB", a format version, the binary type, then the compiler's version and the payload:
-// bitcode for an object or library, a serialized Program for an executable.
+// "MCLB", a format version, the binary type, then the compiler's version, the options, the
+// program's bitcode and, for an executable, a serialized Program. That last part is only good
+// for the compiler that made it. Any later one builds the bitcode again: programs keep
+// binaries across updates of MetalCL, and not all can handle CL_INVALID_BINARY.
 
-struct BinaryHeader { char magic[4]; uint32_t version, type, name_size; };
+struct BinaryHeader { char magic[4]; uint32_t version, type, name_size, options_size, bitcode_size; };
+constexpr uint32_t kBinaryVersion = 2;
 
 static std::string packBinary(cl_program p) {
   if (p->binary_type == CL_PROGRAM_BINARY_TYPE_NONE) return "";
+  if (p->bitcode.empty() && !p->objects.empty() && compiler())
+    onBigStack([&] { p->bitcode = compiler()->link(p->objects, "", false).bitcode; });
   std::string v = compiler() ? compiler()->version() : "";
-  BinaryHeader h{{'M', 'C', 'L', 'B'}, 1, p->binary_type, (uint32_t)v.size()};
+  BinaryHeader h{{'M', 'C', 'L', 'B'}, kBinaryVersion, p->binary_type, (uint32_t)v.size(), (uint32_t)p->options.size(), (uint32_t)p->bitcode.size()};
   std::string s((const char *)&h, sizeof h);
-  s += v;
-  return s + (p->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE ? serialize(p->exe->program) : p->bitcode);
+  s += v + p->options + p->bitcode;
+  return p->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE ? s + serialize(p->exe->program) : s;
 }
 
 static bool isSpirv(const void *p, size_t n) { return n >= 20 && (*(const uint32_t *)p == 0x07230203 || *(const uint32_t *)p == 0x03022307); }
@@ -239,18 +244,31 @@ API cl_program CL_API_CALL clCreateProgramWithBinary(cl_context c, cl_uint n, co
     BinaryHeader h;
     if (size < sizeof h) return bad(p);
     memcpy(&h, b, sizeof h);
-    if (memcmp(h.magic, "MCLB", 4) || h.version != 1 || h.name_size > size - sizeof h) return bad(p);
-    if (!compiler() || std::string((const char *)b + sizeof h, h.name_size) != compiler()->version()) return bad(p);
-    std::string body((const char *)b + sizeof h + h.name_size, size - sizeof h - h.name_size);
+    if (memcmp(h.magic, "MCLB", 4) || h.version != kBinaryVersion || !compiler()) return bad(p);
+    if ((uint64_t)h.name_size + h.options_size + h.bitcode_size > size - sizeof h) return bad(p);
+    auto *at = (const char *)b + sizeof h;
+    auto take = [&](size_t n) { return std::string(std::exchange(at, at + n), n); };
+    bool current = take(h.name_size) == compiler()->version();
+    p->options = p->host_options = take(h.options_size);
+    p->bitcode = take(h.bitcode_size);
+    std::string body(at, (const char *)b + size - at);
     p->from_binary = true;
     p->binary_type = h.type;
     if (h.type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE) {
       Program prog;
       @autoreleasepool {
-        if (!deserialize(body, prog) || !(p->exe = load(c, std::move(prog), p->log))) return bad(p);
+        if (!current) {
+          Result r;
+          onBigStack([&] { r = compiler()->link({p->bitcode}, targetOptions(p), true); });
+          if (!r.ok) return bad(p);
+          prog = std::move(r.program);
+        } else if (!deserialize(body, prog)) return bad(p);
+        if (!(p->exe = load(c, std::move(prog), p->log))) return bad(p);
       }
     } else {
-      p->bitcode = body;
+      bool ok = false;
+      onBigStack([&] { ok = compiler()->link({p->bitcode}, "", false).ok; });
+      if (!ok) return bad(p);
     }
   }
   if (status) for (cl_uint i = 0; i < n; i++) status[i] = CL_SUCCESS;
@@ -307,6 +325,7 @@ API cl_program CL_API_CALL clLinkProgram(cl_context c, cl_uint n, const cl_devic
   auto *p = newProgram(c);
   p->setOptions(opts);
   bool library = p->options.find("-create-library") != std::string::npos;
+  p->objects = mods;
   auto work = [p, mods, library] {
     if (!compiler()) return settle(p, CL_LINKER_NOT_AVAILABLE, CL_BUILD_ERROR);
     Result r;

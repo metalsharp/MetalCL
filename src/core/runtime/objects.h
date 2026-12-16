@@ -258,6 +258,7 @@ struct _cl_program : mcl::Object<mcl::Magic::Program> {
   std::atomic<cl_build_status> status{CL_BUILD_NONE};
   cl_program_binary_type binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
   std::string options, log, bitcode;
+  std::vector<std::string> objects; // the bitcode that clLinkProgram made it from
   std::string host_options; // `options`, with paths as the compiler needs them
   void setOptions(const char *o) {
     options = o ? o : "";
