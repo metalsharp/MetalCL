@@ -29,7 +29,7 @@ Skipped tests are optional features that MetalCL does not support, as in 1.0: so
 | `compiler` | 75 | 10 |
 | `computeinfo` | 4 |  |
 | `contractions` | 16 |  |
-| `conversions` | 1, all 1,045 conversions: doubles, fewer values (`-w`) |  |
+| `conversions` | 1, all 1,045 conversions, fewer values (`-w`) |  |
 | `device_execution` | 12 | 12 |
 | `device_timer` | 2 |  |
 | `events` | 30 |  |
@@ -44,7 +44,7 @@ Skipped tests are optional features that MetalCL does not support, as in 1.0: so
 | `images/kernel_read_write` | 240 |  |
 | `images/samplerlessReads` | 216 |  |
 | `integer_ops` | 67 |  |
-| `math_brute_force` | 106: doubles, fewer values (`-w`) |  |
+| `math_brute_force` | 106: scalar doubles only, fewer values (`-w`) |  |
 | `mem_host_flags` | 9 |  |
 | `non_uniform_work_group` | 12 |  |
 | `pipes` | 55 | 55 |
