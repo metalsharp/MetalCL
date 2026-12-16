@@ -152,7 +152,8 @@ static cl_int buildNow(cl_program p) {
   for (auto &[k, v] : p->spec_constants) spec += std::to_string(k) + "=" + std::to_string(v) + ";";
   // A program that includes files depends on more than its own text.
   bool cacheable = p->source.find("#include") == std::string::npos;
-  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, p->options, spec, p->context->devices[0]->denormals ? "d" : ""});
+  // The options the compiler is given: under Wine they say it is a Windows program, which changes the build.
+  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, p->host_options, spec, p->context->devices[0]->denormals ? "d" : ""});
   if (!cacheable || !cacheLoad(key, r)) {
     onBigStack([&] {
       std::string bc = p->bitcode, log;

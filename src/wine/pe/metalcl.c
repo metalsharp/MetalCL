@@ -151,6 +151,8 @@ char *mcl_host_options( const char *options )
     }
     append_include( &text, ".", 1 );
     append_drives( &text );
+    /* Compile as for Windows: none of the macros of Apple's compiler. */
+    append( &text, " -mcl-windows", 13 );
     return text.data;
 }
 

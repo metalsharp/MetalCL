@@ -80,6 +80,13 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
                                    "-Wno-error=implicit-function-declaration",
                                    // Clang checks %f against double even where there is none.
                                    "-Wno-format"};
+  // Apple's compiler defines what its C compiler does, and programs built for macOS rely on it:
+  // hashcat pads a structure under __APPLE__ on both sides of the device boundary. A Windows
+  // program's own compiler defined none of these, so neither does its build.
+  if (!opt.windows)
+    for (const char *d : {"-D__APPLE__=1", "-D__MACH__=1", "-D__APPLE_CC__=6000", "-D__GNUC__=4", "-D__GNUC_MINOR__=2",
+                          "-D__GNUC_PATCHLEVEL__=1"})
+      args.push_back(d);
   if (v3) {
     args.push_back("-D__opencl_c_int64=1");
     args.push_back("-D__opencl_c_ext_fp32_global_atomic_load_store=1");

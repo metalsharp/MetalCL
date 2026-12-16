@@ -52,6 +52,8 @@ bool BuildOptions::parse(const std::string &options, bool link, std::string &log
       denormals = true;
     } else if (o.rfind("-mcl-drive=", 0) == 0) { // from the Wine module
       drives.push_back(o.substr(11));
+    } else if (o == "-mcl-windows") { // from the Wine module
+      windows = true;
     } else if (o == "-cl-opt-disable") {
       opt_disable = true;
     } else if (o == "-w") {

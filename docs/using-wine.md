@@ -40,6 +40,8 @@ The script's first lines say what it changes.
 
 ## Limits
 
+Kernels see none of the macros of Apple's compiler, such as `__APPLE__`: they would not match what the program was compiled with. `__METALCL__` is defined.
+
 32-bit programs can use up to 2 GB, with 512 MB in one buffer, because the program must be able to address it. They have no shared virtual memory.
 
 ## Known problems outside MetalCL

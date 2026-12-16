@@ -43,6 +43,7 @@ OCL_ICD_FILENAMES=$PWD/lib/libMetalCL.dylib clinfo
 
 - Sharing with OpenGL and IOSurface is not supported, nor are the `gcl_*` functions.
 - The only device is the GPU. Apple's OpenCL has the CPU too, in x86_64 programs.
+- Kernels see the macros Apple's compiler defines, `__APPLE__`, `__MACH__`, `__APPLE_CC__` and `__GNUC__`, except `__AIR64__`, and `__METALCL__` as well.
 
 ## Settings
 

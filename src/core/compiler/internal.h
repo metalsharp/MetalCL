@@ -15,6 +15,7 @@ struct BuildOptions {
   bool create_library = false;
   bool denormals = false;            // the GPU keeps single-precision denormals
   std::vector<std::string> drives;   // "c=/unix/path", for a Windows program's #include directives
+  bool windows = false;              // a Windows program, under Wine
   // Returns false, with a message, for options OpenCL does not define.
   bool parse(const std::string &options, bool link, std::string &log);
 };

@@ -55,7 +55,7 @@ Notes:
 
 - **LuxMark 3.1** (path tracing). Scores, MetalCL against Apple: Hotel 4,451 / 4,248; Microphone 15,375 / 15,124; LuxBall HDR 17,646 / 17,094.
 - **darktable 5.6.2**: its 193 integration tests give the same images as Apple's OpenCL, within rounding, in about the same time. (One module, *color reconstruction*, differs on both because its kernel reads a variable before setting it.)
-- **hashcat 8.1.0**: cracks the same hashes as Apple's OpenCL. See [the known problem](https://github.com/metalsharp/MetalCL/issues/1) with small wordlists on the native build.
+- **hashcat 8.1.0**: cracks the same hashes as Apple's OpenCL, natively and under Wine.
 - **clpeak**: compute and bandwidth figures match the hardware's limits and Apple's results.
 
 ## How the speed is reached
