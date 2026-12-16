@@ -1,0 +1,43 @@
+# MetalCL for Windows programs
+
+OpenCL 3.1 on Metal, for Windows programs in Wine or CrossOver. It needs a Mac with Apple silicon, macOS 15 or later and Wine 11 or later.
+
+Take the package for your kind of Wine:
+
+| Package | For |
+| --- | --- |
+| `wine-x86_64` | Wine that runs under Rosetta: WineHQ's builds, and CrossOver up to 26 |
+| `wine-arm64` | Wine built for Apple silicon, such as MetalSharp's |
+
+Both run 64-bit and 32-bit programs.
+
+## Install
+
+In a Wine prefix, which is created if it does not exist:
+
+```sh
+./install-wine.sh "/Applications/Wine Stable.app" ~/.wine
+```
+
+In a CrossOver bottle:
+
+```sh
+./install-wine.sh --bottle "My Bottle"
+```
+
+Run it again to update. To go back to Wine's own OpenCL, put `--remove` first:
+
+```sh
+./install-wine.sh --remove "/Applications/Wine Stable.app" ~/.wine
+```
+
+The script's first lines say what it changes.
+
+## If a program finds no OpenCL device
+
+- Set `METALCL_LOG=1` and start the program from a terminal. Errors are printed with their reason.
+- A program that brings its own `OpenCL.dll` still finds MetalCL, through the registry, if that file is the Khronos loader.
+
+## Limits
+
+32-bit programs can use up to 2 GB, with 512 MB in one buffer, because the program must be able to address it. They have no shared virtual memory.

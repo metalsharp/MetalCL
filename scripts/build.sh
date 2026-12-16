@@ -17,4 +17,8 @@ mkdir -p "$OUT/universal"
 for lib in libMetalCL.dylib libMetalCLCompiler.dylib; do
     lipo -create "$OUT/arm64/lib/$lib" "$OUT/x86_64/lib/$lib" -output "$OUT/universal/$lib"
 done
+rm -rf "$OUT/universal/OpenCL.framework"
+cp -R "$OUT/arm64/lib/OpenCL.framework" "$OUT/universal/"
+bin=OpenCL.framework/Versions/A/OpenCL
+lipo -create "$OUT/arm64/lib/$bin" "$OUT/x86_64/lib/$bin" -output "$OUT/universal/$bin"
 echo "Built $OUT/universal"

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs a Mac program with MetalCL in place of Apple's OpenCL.
+#
+#   metalcl-run PROGRAM [ARGUMENTS]   for this run
+#   metalcl-run --relink FILE|APP     for good: changes the library path in the program, or in
+#                                     everything inside an app, and signs it again for this Mac
+#
+# The first cannot work for a program with the hardened runtime, which most apps that you
+# download have: macOS ignores the setting for them. Use --relink, on a copy of the app.
+set -eu
+self=$0
+while test -L "$self"; do
+    link=$(readlink "$self")
+    case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+ROOT=$(cd "$(dirname "$self")/.." && pwd)
+FRAMEWORKS=$ROOT/Frameworks
+APPLE=/System/Library/Frameworks/OpenCL.framework/Versions/A/OpenCL
+test -d "$FRAMEWORKS/OpenCL.framework" || { echo "no OpenCL.framework in $FRAMEWORKS" >&2; exit 1; }
+
+relink() { # a Mach-O file; true if it used Apple's OpenCL
+    otool -L "$1" 2>/dev/null | grep -qF "$APPLE" || return 1
+    install_name_tool -change "$APPLE" "$FRAMEWORKS/OpenCL.framework/Versions/A/OpenCL" "$1" 2>/dev/null
+    echo "relinked $1"
+}
+case ${1:-} in
+'' | -h | --help) sed -n '2,11s/^# \{0,1\}//p' "$self"; exit 2 ;;
+--relink)
+    target=${2:?usage: metalcl-run --relink FILE|APP}
+    entitlements=$(mktemp -t metalcl)
+    trap 'rm -f "$entitlements"' EXIT
+    codesign -d --entitlements "$entitlements" --xml "$target" 2>/dev/null || :
+    if test -d "$target"; then
+        list=$(mktemp -t metalcl)
+        find "$target" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) | while IFS= read -r f; do
+            if relink "$f" >&2; then codesign -f -s - "$f" 2>/dev/null; echo "$f"; fi
+        done > "$list"
+        test -s "$list" || { echo "nothing in $target uses Apple's OpenCL" >&2; rm -f "$list"; exit 1; }
+        rm -f "$list"
+    else
+        relink "$target" || { echo "$target does not use Apple's OpenCL" >&2; exit 1; }
+    fi
+    # Without the hardened runtime: it would refuse a library that its developer did not sign.
+    if test -s "$entitlements"; then codesign -f -s - --entitlements "$entitlements" "$target"
+    else codesign -f -s - "$target"; fi
+    exit ;;
+esac
+# Not through /usr/bin/env or the like, which would lose the setting.
+DYLD_FRAMEWORK_PATH=$FRAMEWORKS${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH} exec "$@"
