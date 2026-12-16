@@ -400,12 +400,35 @@ const std::map<Intrinsic::ID, const char *> kInt = {
     {Intrinsic::ctlz, "clz"},    {Intrinsic::cttz, "ctz"},   {Intrinsic::ctpop, "popcount"}, {Intrinsic::bitreverse, "reverse_bits"}};
 } // namespace
 
+// Bit masks made from boolean vectors, and back. Apple's back end has no such bitcast.
+bool isMaskCast(Instruction &i) {
+  auto *c = dyn_cast<BitCastInst>(&i);
+  auto mask = [](Type *t) { return t->isVectorTy() && t->isIntOrIntVectorTy(1); };
+  return c && mask(c->getSrcTy()) != mask(c->getDestTy());
+}
+Value *maskCast(IRBuilder<> &b, BitCastInst *c) {
+  Value *x = c->getOperand(0);
+  Type *t = c->getType(), *i32 = b.getInt32Ty();
+  bool from = x->getType()->isIntOrIntVectorTy(1);
+  unsigned n = cast<FixedVectorType>(from ? x->getType() : t)->getNumElements();
+  Type *wide = n > 32 ? b.getInt64Ty() : i32, *narrow = b.getIntNTy(n);
+  if (from) {
+    Value *r = Constant::getNullValue(wide);
+    for (unsigned i = 0; i < n; i++) r = b.CreateOr(r, b.CreateShl(b.CreateZExt(b.CreateExtractElement(x, i), wide), i));
+    return b.CreateBitCast(b.CreateTrunc(r, narrow), t);
+  }
+  Value *v = b.CreateZExt(b.CreateBitCast(x, narrow), wide), *r = PoisonValue::get(t);
+  for (unsigned i = 0; i < n; i++)
+    r = b.CreateInsertElement(r, b.CreateICmpNE(b.CreateAnd(v, uint64_t(1) << i), Constant::getNullValue(wide)), i);
+  return r;
+}
+
 bool lowerIntrinsics(Module &m, std::string &why) {
   SmallVector<Instruction *, 64> work;
   for (Function &f : m)
     for (Instruction &i : instructions(f)) {
       auto *c = dyn_cast<CallInst>(&i);
-      if ((c && c->getCalledFunction() && c->getCalledFunction()->isIntrinsic()) || i.getOpcode() == Instruction::FRem || isa<UnreachableInst>(i))
+      if ((c && c->getCalledFunction() && c->getCalledFunction()->isIntrinsic()) || i.getOpcode() == Instruction::FRem || isa<UnreachableInst>(i) || isMaskCast(i))
         work.push_back(&i);
     }
   for (Instruction *i : work) {
@@ -418,6 +441,11 @@ bool lowerIntrinsics(Module &m, std::string &why) {
     if (i->getOpcode() == Instruction::FRem) {
       i->replaceAllUsesWith(callAir(m, b, "air.fmod", i->getType(), {i->getOperand(0), i->getOperand(1)}));
       i->eraseFromParent();
+      continue;
+    }
+    if (auto *mc = dyn_cast<BitCastInst>(i)) {
+      mc->replaceAllUsesWith(maskCast(b, mc));
+      mc->eraseFromParent();
       continue;
     }
     auto *c = cast<CallInst>(i);

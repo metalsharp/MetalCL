@@ -14,7 +14,7 @@ const char kDeviceExtensions[] =
     "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_3d_image_writes "
     "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_create_command_queue cl_khr_il_program "
     "cl_khr_device_uuid cl_khr_extended_bit_ops cl_khr_extended_versioning cl_khr_integer_dot_product "
-    "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroups cl_khr_subgroup_ballot "
+    "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
     "cl_khr_suggested_local_work_size cl_khr_icd cl_ext_float_atomics";
@@ -70,6 +70,9 @@ cl_platform_id platform() {
         d->global_mem = m.recommendedMaxWorkingSetSize;
         d->local_mem = m.maxThreadgroupMemoryLength;
         d->max_wg = std::min<size_t>(m.maxThreadsPerThreadgroup.width, 1024);
+        // Measured on this family: every float operation keeps denormals. Earlier ones are not
+        // known to, and CL_FP_DENORM is a promise.
+        d->denormals = [m supportsFamily:(MTLGPUFamily)1011];
         d->linear_align = 16;
         for (MTLPixelFormat f : {MTLPixelFormatR8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA32Float, MTLPixelFormatRG16Float})
           d->linear_align = std::max<size_t>(d->linear_align, [m minimumLinearTextureAlignmentForPixelFormat:f]);
@@ -180,7 +183,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_MAX_PARAMETER_SIZE: return z(3968); // the root buffer fits setBytes
   case CL_DEVICE_MEM_BASE_ADDR_ALIGN: return u(std::max<size_t>(1024, d->linear_align * 8));
   case CL_DEVICE_MIN_DATA_TYPE_ALIGN_SIZE: return u(128);
-  case CL_DEVICE_SINGLE_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_FMA);
+  case CL_DEVICE_SINGLE_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_FMA | (d->denormals ? CL_FP_DENORM : 0));
   case CL_DEVICE_HALF_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_DENORM | CL_FP_FMA);
   case CL_DEVICE_DOUBLE_FP_CONFIG: return l(0);
   case CL_DEVICE_GLOBAL_MEM_CACHE_TYPE: return u(CL_READ_WRITE_CACHE);

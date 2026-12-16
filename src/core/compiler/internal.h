@@ -13,6 +13,7 @@ struct BuildOptions {
   std::string cl_std;                // "CL1.2", empty if not given
   bool opt_disable = false, fast_math = false, warnings_off = false;
   bool create_library = false;
+  bool denormals = false;            // the GPU keeps single-precision denormals
   // Returns false, with a message, for options OpenCL does not define.
   bool parse(const std::string &options, bool link, std::string &log);
 };

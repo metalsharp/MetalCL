@@ -109,7 +109,7 @@ static void commit(cl_command_queue q) {
   b->value = ++q->value;
   b->committed = true;
   [b->cb encodeSignalEvent:q->timeline value:b->value];
-  if (q->context->residency_dirty.exchange(false)) [q->context->residency commit];
+  q->context->commitResidency();
   q->in_flight.push_back(b);
   Ref<_cl_command_queue> keep(q);
   [b->cb addCompletedHandler:^(id<MTLCommandBuffer>) {

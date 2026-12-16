@@ -7,8 +7,20 @@ _cl_context::~_cl_context() {
   for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
 }
 
-void _cl_context::track(id<MTLAllocation> a) { [residency addAllocation:a], residency_dirty = true; }
-void _cl_context::untrack(id<MTLAllocation> a) { [residency removeAllocation:a], residency_dirty = true; }
+// Residency sets are not safe to change from two threads.
+void _cl_context::track(id<MTLAllocation> a) {
+  std::lock_guard l(residency_lock);
+  [residency addAllocation:a], residency_dirty = true;
+}
+void _cl_context::untrack(id<MTLAllocation> a) {
+  std::lock_guard l(residency_lock);
+  [residency removeAllocation:a], residency_dirty = true;
+}
+void _cl_context::commitResidency() {
+  if (!residency_dirty) return;
+  std::lock_guard l(residency_lock);
+  if (residency_dirty.exchange(false)) [residency commit];
+}
 
 // Staging buffers come in powers of two, and a few are kept.
 id<MTLBuffer> _cl_context::staging(size_t size) {

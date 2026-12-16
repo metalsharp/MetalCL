@@ -120,6 +120,7 @@ struct _cl_device_id : mcl::Object<mcl::Magic::Device> {
   cl_ulong max_alloc = 0, global_mem = 0;
   cl_uint units = 8, clock = 1000;
   size_t linear_align = 16, max_2d = 16384, max_3d = 2048, max_layers = 2048, max_texels = 0;
+  bool denormals = false; // keeps them, in single precision
   id<MTLBuffer> samplers;                   // table of sampler resource IDs
   std::vector<id<MTLSamplerState>> sampler_states;
   id<MTLComputePipelineState> fill; // clEnqueueFillBuffer
@@ -135,6 +136,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   std::vector<std::pair<void(CL_CALLBACK *)(cl_context, void *), void *>> destructors;
   // Every allocation the GPU may reach through a pointer. Attached to all queues.
   id<MTLResidencySet> residency;
+  std::mutex residency_lock;
   std::atomic<bool> residency_dirty{false};
   std::mutex pool_lock;
   std::multimap<size_t, id<MTLBuffer>> pool; // staging
@@ -146,6 +148,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   id<MTLDevice> mtl() const { return devices[0]->mtl; }
   void track(id<MTLAllocation> a);
   void untrack(id<MTLAllocation> a);
+  void commitResidency();
   id<MTLBuffer> staging(size_t size); // shared memory, recycled
   void recycle(id<MTLBuffer> b);
   const Svm *findSvm(const void *p);

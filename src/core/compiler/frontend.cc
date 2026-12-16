@@ -45,7 +45,9 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
                                    "-finclude-default-header", "-internal-isystem", "/__mcl/include", "-nobuiltininc",
                                    "-cl-kernel-arg-info", "-ffp-contract=on", "-fno-validate-pch", "-disable-free",
                                    "-main-file-name", "program.cl", "-D__OPENCL_VERSION__=310", "-DCL_VERSION_3_1=310",
-                                   "-U__SPIR__", "-U__SPIR64__", "-D__METALCL__=1", "-Wno-unused-command-line-argument",
+                                   "-U__SPIR__", "-U__SPIR64__",
+                                   // The functions are there, but the extension promises independent progress.
+                                   "-Ucl_khr_subgroups", "-D__METALCL__=1", "-Wno-unused-command-line-argument",
                                    // OpenCL 1.x programs commonly declare prototypes loosely.
                                    "-Wno-error=implicit-function-declaration",
                                    // Clang checks %f against double even where there is none.

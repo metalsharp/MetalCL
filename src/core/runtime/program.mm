@@ -136,6 +136,9 @@ static cl_int settle(cl_program p, cl_int code, cl_build_status s) {
   return code;
 }
 
+// What the compiler needs to know about the device.
+static std::string targetOptions(cl_program p) { return p->options + (p->context->devices[0]->denormals ? " -mcl-denormals" : ""); }
+
 static cl_int buildNow(cl_program p) {
   if (p->from_binary && p->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE) return settle(p, CL_SUCCESS, CL_BUILD_SUCCESS);
   if (!compiler()) return p->log = "error: the MetalCL compiler library is missing\n", settle(p, CL_COMPILER_NOT_AVAILABLE, CL_BUILD_ERROR);
@@ -144,7 +147,7 @@ static cl_int buildNow(cl_program p) {
   for (auto &[k, v] : p->spec_constants) spec += std::to_string(k) + "=" + std::to_string(v) + ";";
   // A program that includes files depends on more than its own text.
   bool cacheable = p->source.find("#include") == std::string::npos;
-  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, p->options, spec});
+  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, targetOptions(p), spec});
   if (!cacheable || !cacheLoad(key, r)) {
     onBigStack([&] {
       std::string bc = p->bitcode, log;
@@ -153,7 +156,7 @@ static cl_int buildNow(cl_program p) {
         if (!r.ok) return;
         bc = r.bitcode, log = r.log;
       }
-      r = compiler()->link({bc}, p->options, true);
+      r = compiler()->link({bc}, targetOptions(p), true);
       r.bitcode = bc;
       r.log = log + r.log;
     });
@@ -310,7 +313,7 @@ API cl_program CL_API_CALL clLinkProgram(cl_context c, cl_uint n, const cl_devic
     onBigStack([&] {
       // Check the options as link options, whatever is being made.
       if (!library) r = compiler()->link({mods[0]}, p->options, false);
-      if (library || r.ok) r = compiler()->link(mods, p->options, !library);
+      if (library || r.ok) r = compiler()->link(mods, targetOptions(p), !library);
     });
     p->log = r.log;
     if (r.bad_options) return settle(p, CL_INVALID_LINKER_OPTIONS, CL_BUILD_ERROR);
@@ -635,8 +638,8 @@ static cl_int checkRange(cl_kernel k, cl_device_id d, cl_uint dims, const size_t
     if (n > k->pipeline.maxTotalThreadsPerThreadgroup) return CL_INVALID_WORK_GROUP_SIZE;
   }
   const size_t chk[3] = {local ? l[0] : r[0], local ? l[1] : r[1], local ? l[2] : r[2]};
-  // Before OpenCL 2.0, and where a size is required, the groups must fill the range.
-  bool uniform = r[0] || k->program->options.find("-cl-uniform-work-group-size") != std::string::npos ||
+  // Before OpenCL 2.0 the groups must fill the range.
+  bool uniform = k->program->options.find("-cl-uniform-work-group-size") != std::string::npos ||
                  (k->program->il.empty() && k->program->options.find("-cl-std=CL3") == std::string::npos && k->program->options.find("-cl-std=CL2") == std::string::npos);
   if (chk[0] && uniform)
     for (int i = 0; i < 3; i++) if (g[i] % chk[i]) return CL_INVALID_WORK_GROUP_SIZE;

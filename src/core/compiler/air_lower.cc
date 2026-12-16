@@ -154,9 +154,9 @@ void Lower::lowerHelpers() {
       Value *x = c->getArgOperand(0), *r = x;
       if (sampler) r = b.CreateTrunc(b.CreatePtrToInt(x, b.getInt64Ty()), I32);
       if (literal) r = b.CreateIntToPtr(b.CreateZExt(x, b.getInt64Ty()), c->getType());
-      // The GPU flushes single-precision denormals, so canonicalize is a flush. Doing it here,
-      // on the bits, lets the kernel library's "are denormals zero" test fold.
-      if (canon && x->getType()->getScalarType()->isFloatTy()) {
+      // Where the GPU flushes single-precision denormals, canonicalize is a flush. Doing it
+      // here, on the bits, lets the kernel library's "are denormals zero" test fold.
+      if (canon && !O.denormals && x->getType()->getScalarType()->isFloatTy()) {
         Type *it = x->getType()->getWithNewType(I32);
         Value *bits = b.CreateBitCast(x, it);
         Value *sub = b.CreateICmpEQ(b.CreateAnd(bits, ConstantInt::get(it, 0x7f800000)), Constant::getNullValue(it));
@@ -675,7 +675,7 @@ void Lower::metadata() {
   M.getOrInsertNamedMetadata("air.language_version")
       ->addOperand(MDNode::get(C, {str("Metal"), num(kMetalMajor), num(kMetalMinor), num(0)}));
   NamedMDNode *opts = M.getOrInsertNamedMetadata("air.compile_options");
-  opts->addOperand(MDNode::get(C, {str("air.compile.denorms_disable")}));
+  opts->addOperand(MDNode::get(C, {str(O.denormals ? "air.compile.denorms_enable" : "air.compile.denorms_disable")}));
   opts->addOperand(MDNode::get(C, {str(O.fast_math ? "air.compile.fast_math_enable" : "air.compile.fast_math_disable")}));
   opts->addOperand(MDNode::get(C, {str("air.compile.framebuffer_fetch_enable")}));
 }

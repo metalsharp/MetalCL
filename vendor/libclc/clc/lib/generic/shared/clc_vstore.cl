@@ -149,6 +149,9 @@ _CLC_DEF _CLC_OVERLOAD float __clc_rti(float x) {
   /* Handle nan corner case */
   if (__clc_isnan(x))
     return x;
+  /* MetalCL: below the smallest denormal, one step up is not enough */
+  if (exp < -24 && (__clc_as_uint(x) & 0x7fffffff))
+    return __clc_copysign(0x1p-24f, x);
   const float next =
       __clc_nextafter(__clc_as_float(__clc_as_uint(x) | mask), inf);
   return ((__clc_as_uint(x) & mask) == 0) ? x : next;
