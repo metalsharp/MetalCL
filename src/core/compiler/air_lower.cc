@@ -27,6 +27,13 @@
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/IR/DebugInfo.h"
+#include "llvm/ADT/SCCIterator.h"
+#include "llvm/Analysis/CallGraph.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
+#include "llvm/IR/Dominators.h"
 #include <map>
 #include <set>
 
@@ -70,6 +77,7 @@ private:
   std::string &log;
   Type *I32, *I8;
   std::vector<Function *> kernels;
+  std::vector<Function *> called; // functions that stay functions, callees first
   std::map<Function *, std::vector<const Input *>> inputs;
   std::map<GlobalVariable *, uint64_t> globals; // in the program-scope buffer
 
@@ -80,7 +88,9 @@ private:
   void lowerHelpers();
   bool checkCalls();
   void optimize();
+  std::vector<Function *> worthCalling();
   bool inlineAll();
+  void threadInputs();
   bool moveConstants();
   bool collectGlobals();
   bool writeConstant(Constant *c, uint64_t at);
@@ -195,7 +205,67 @@ template <class F> void Lower::passes(F add) {
   mpm.run(M, mam);
 }
 
+// LLVM makes nested loops of a loop with several back edges (LoopSimplify). Lanes that
+// leave the inner loop then wait for the others, which a loop with "continue" in it did not
+// ask for: LuxMark's ray traversal took 2.8 times as long. One back edge prevents it, and a
+// convergent call there keeps it; dropLatchMarks() removes the calls again.
+const char kLatch[] = "mcl.latch";
+
+void joinBackEdges(Function &f) {
+  DominatorTree dt(f);
+  LoopInfo li(dt);
+  for (Loop *l : li.getLoopsInPreorder()) {
+    SmallVector<BasicBlock *, 8> latches;
+    l->getLoopLatches(latches);
+    BasicBlock *b = latches.size() == 1 ? latches[0] : nullptr;
+    if (b) { // which will not last if several blocks lead to it and it does nothing
+      if (!b->hasNPredecessorsOrMore(2) || any_of(*b, [](Instruction &i) {
+            return !i.isTerminator() && !isa<PHINode, LoadInst, StoreInst>(i) && !i.isLifetimeStartOrEnd() && !i.isDebugOrPseudoInst();
+          })) continue;
+    } else {
+      b = SplitBlockPredecessors(l->getHeader(), latches, ".latch", &dt, &li);
+    }
+    Module &m = *f.getParent();
+    auto *mark = cast<Function>(m.getOrInsertFunction(kLatch, Type::getVoidTy(m.getContext())).getCallee());
+    mark->setConvergent();
+    mark->setDoesNotThrow();
+    mark->setWillReturn();
+    mark->setOnlyAccessesInaccessibleMemory();
+    CallInst::Create(mark, "", b->getTerminator()->getIterator())->setConvergent();
+  }
+}
+
+void dropLatchMarks(Module &m) {
+  Function *f = m.getFunction(kLatch);
+  if (!f) return;
+  for (User *u : make_early_inc_range(f->users())) cast<Instruction>(u)->eraseFromParent();
+  f->eraseFromParent();
+}
+
+// Short loops over private arrays are worth unrolling far beyond LLVM's usual limit: the
+// arrays then become registers. LLVM's GPU back ends do the same.
+struct UnrollPrivateLoops : PassInfoMixin<UnrollPrivateLoops> {
+  PreservedAnalyses run(Loop &l, LoopAnalysisManager &, LoopStandardAnalysisResults &r, LPMUpdater &) {
+    constexpr unsigned kMostTrips = 64, kMostInstructions = 2700;
+    unsigned trips = r.SE.getSmallConstantTripCount(&l), size = 0;
+    if (!trips || trips > kMostTrips || !l.isInnermost() || hasUnrollTransformation(&l) != TM_Unspecified) return PreservedAnalyses::all();
+    bool indexes = false;
+    for (BasicBlock *b : l.blocks())
+      for (Instruction &i : *b) {
+        size++;
+        auto *g = dyn_cast<GetElementPtrInst>(&i);
+        if (!g || g->getAddressSpace() != kPrivate || !isa<AllocaInst>(getUnderlyingObject(g))) continue;
+        indexes |= any_of(g->indices(), [&](Value *v) { return !l.isLoopInvariant(v) && r.SE.isSCEVable(v->getType()) && isa<SCEVAddRecExpr>(r.SE.getSCEV(v)); });
+      }
+    if (indexes && size * trips <= kMostInstructions) addStringMetadataToLoop(&l, "llvm.loop.unroll.full", 1);
+    return PreservedAnalyses::all();
+  }
+};
+
 void Lower::optimize() {
+  if (!O.opt_disable)
+    for (Function &f : M)
+      if (!f.isDeclaration()) joinBackEdges(f);
   for (Function &f : M) {
     f.removeFnAttr(Attribute::OptimizeNone);
     f.removeFnAttr(Attribute::NoInline);
@@ -207,16 +277,137 @@ void Lower::optimize() {
   for (GlobalVariable &g : M.globals())
     if (!g.isDeclaration()) g.setLinkage(GlobalValue::InternalLinkage);
   passes([&](PassBuilder &pb, ModulePassManager &mpm) {
+    pb.registerLateLoopOptimizationsEPCallback([](LoopPassManager &lpm, OptimizationLevel) { lpm.addPass(UnrollPrivateLoops()); });
     mpm.addPass(AlwaysInlinerPass());
     if (!O.opt_disable) mpm.addPass(pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2));
   });
 }
 
+// Inlining everything is best for most programs, and the simplest: only kernels have inputs.
+// But a program with many layers can grow a thousandfold. Where a kernel would get too large,
+// large functions with several callers are called. Returns them with callees first.
+std::vector<Function *> Lower::worthCalling() {
+  uint64_t kernel_limit = 20000, worth_a_call = 200; // instructions
+  unsigned callers = 2;
+  if (getenv("METALCL_CALLS")) kernel_limit = worth_a_call = callers = 0; // for tests: call what can be called
+  std::map<Function *, uint64_t> size;
+  std::map<Function *, unsigned> sites;
+  std::vector<Function *> order;
+  std::set<Function *> no;
+  CallGraph cg(M);
+  for (auto scc = scc_begin(&cg); !scc.isAtEnd(); ++scc)
+    for (CallGraphNode *node : *scc) {
+      Function *f = node->getFunction();
+      if (!f || f->isDeclaration()) continue;
+      order.push_back(f);
+      if (scc.hasCycle() || f->hasAddressTaken() || f->isVarArg()) no.insert(f);
+      for (Argument &a : f->args())
+        if (pointerSpace(a.getType()) == kGeneric) no.insert(f);
+      uint64_t &n = size[f];
+      for (Instruction &i : instructions(*f)) {
+        n++;
+        auto *c = dyn_cast<CallInst>(&i);
+        Function *g = c ? c->getCalledFunction() : nullptr;
+        if (!g) continue;
+        sites[g]++;
+        if (g->getName() == "printf") no.insert(f);
+        if (!g->isDeclaration()) n += size[g];
+      }
+    }
+  // A variable in local memory is the kernel's.
+  for (GlobalVariable &g : M.globals())
+    if (g.getAddressSpace() == kThreadgroup) {
+      SmallVector<User *, 8> work(g.users());
+      while (!work.empty()) {
+        User *u = work.pop_back_val();
+        if (auto *i = dyn_cast<Instruction>(u)) no.insert(i->getFunction());
+        else work.append(u->user_begin(), u->user_end());
+      }
+    }
+  bool large = any_of(order, [&](Function *f) { return f->getCallingConv() == CallingConv::SPIR_KERNEL && size[f] > kernel_limit; });
+  std::vector<Function *> r;
+  if (!large) return r;
+  for (Function *f : order) {
+    uint64_t n = 0;
+    for (Instruction &i : instructions(*f)) {
+      n++;
+      auto *c = dyn_cast<CallInst>(&i);
+      if (Function *g = c ? c->getCalledFunction() : nullptr; g && !g->isDeclaration()) {
+        n += size[g];
+        if (no.count(g) && !is_contained(r, g)) no.insert(f); // it will be part of this one
+      }
+    }
+    size[f] = n;
+    if (f->getCallingConv() == CallingConv::SPIR_KERNEL || no.count(f) || n < worth_a_call || sites[f] < callers) continue;
+    r.push_back(f);
+    size[f] = 1;
+  }
+  return r;
+}
+
+// Gives the called functions what only a kernel has: the root pointer and the inputs.
+void Lower::threadInputs() {
+  SmallVector<std::string, 12> names{"__mcl_root"};
+  for (const Input &in : kInputs) names.push_back(in.accessor);
+  for (Function *&f : called) {
+    IRBuilder<> b(&*f->getEntryBlock().getFirstInsertionPt());
+    // A structure passed by value becomes a pointer to copy from.
+    for (Argument &a : f->args()) {
+      if (!a.hasByValAttr()) continue;
+      Type *t = a.getParamByValType();
+      auto *copy = b.CreateAlloca(t);
+      copy->setAlignment(a.getParamAlign().valueOrOne());
+      a.replaceAllUsesWith(copy);
+      b.CreateMemCpy(copy, copy->getAlign(), &a, copy->getAlign(), M.getDataLayout().getTypeAllocSize(t));
+    }
+    SmallVector<std::pair<Function *, SmallVector<CallInst *, 8>>, 4> uses;
+    bool hides = any_of(instructions(*f), [](Instruction &i) { // see hide()
+      auto *c = dyn_cast<CallInst>(&i);
+      return c && c->getCalledFunction() && c->getCalledFunction()->getName().starts_with("mcl.");
+    });
+    for (auto &name : names) {
+      Function *a = M.getFunction(name);
+      if (!a && hides && name == "__mcl_root") a = Function::Create(FunctionType::get(PointerType::get(C, kConstant), false), GlobalValue::ExternalLinkage, name, M);
+      if (!a) continue;
+      SmallVector<CallInst *, 8> calls;
+      for (User *u : a->users())
+        if (auto *c = cast<CallInst>(u); c->getFunction() == f) calls.push_back(c);
+      if (!calls.empty() || (hides && name == "__mcl_root")) uses.push_back({a, calls});
+    }
+    SmallVector<Type *, 12> params(f->getFunctionType()->params());
+    for (auto &[a, calls] : uses) params.push_back(a->getReturnType());
+    Function *n = Function::Create(FunctionType::get(f->getReturnType(), params, false), GlobalValue::InternalLinkage, f->getName() + ".called", M);
+    n->splice(n->begin(), f);
+    n->addFnAttr(Attribute::NoInline);
+    n->addFnAttr(Attribute::NoUnwind);
+    if (f->hasFnAttribute(Attribute::Convergent)) n->addFnAttr(Attribute::Convergent);
+    unsigned own = f->arg_size();
+    for (unsigned i = 0; i < own; i++) f->getArg(i)->replaceAllUsesWith(n->getArg(i));
+    for (unsigned i = 0; i < uses.size(); i++) {
+      if (uses[i].first->getName() == "__mcl_root") n->addFnAttr("mcl-root", std::to_string(own + i));
+      for (CallInst *c : uses[i].second) c->replaceAllUsesWith(n->getArg(own + i)), c->eraseFromParent();
+    }
+    for (User *u : make_early_inc_range(f->users())) {
+      auto *c = cast<CallInst>(u);
+      b.SetInsertPoint(c);
+      SmallVector<Value *, 12> args(c->args());
+      for (auto &[a, calls] : uses) args.push_back(b.CreateCall(a));
+      CallInst *r = b.CreateCall(n, args);
+      c->replaceAllUsesWith(r);
+      c->eraseFromParent();
+    }
+    f->eraseFromParent();
+    f = n;
+  }
+}
+
 bool Lower::inlineAll() {
+  if (!O.opt_disable) called = worthCalling();
   for (Function &f : M) {
-    if (f.isDeclaration() || f.getCallingConv() == CallingConv::SPIR_KERNEL) continue;
+    if (f.isDeclaration() || f.getCallingConv() == CallingConv::SPIR_KERNEL || is_contained(called, &f)) continue;
     f.addFnAttr(Attribute::AlwaysInline);
   }
+  for (Function *f : called) f->addFnAttr(Attribute::NoInline);
   passes([&](PassBuilder &, ModulePassManager &mpm) {
     mpm.addPass(AlwaysInlinerPass());
     mpm.addPass(GlobalDCEPass());
@@ -230,12 +421,12 @@ bool Lower::inlineAll() {
       fpm.addPass(InstCombinePass());
     }
     fpm.addPass(ADCEPass());
-    fpm.addPass(SimplifyCFGPass());
+    fpm.addPass(SimplifyCFGPass(SimplifyCFGOptions().convertSwitchToLookupTable(!O.opt_disable)));
     mpm.addPass(createModuleToFunctionPassAdaptor(std::move(fpm)));
     mpm.addPass(GlobalDCEPass());
   });
   for (Function &f : M)
-    if (!f.isDeclaration() && f.getCallingConv() != CallingConv::SPIR_KERNEL)
+    if (!f.isDeclaration() && f.getCallingConv() != CallingConv::SPIR_KERNEL && !is_contained(called, &f))
       return fail("function '" + f.getName() + "' is recursive or called through a pointer, which OpenCL C does not allow");
   return true;
 }
@@ -630,7 +821,7 @@ void Lower::metadata() {
   }
   for (Function &f : M) {
     f.setCallingConv(CallingConv::C);
-    f.setDSOLocal(false);
+    f.setDSOLocal(f.hasLocalLinkage());
     for (Instruction &i : instructions(f))
       if (auto *c = dyn_cast<CallInst>(&i)) c->setCallingConv(CallingConv::C);
   }
@@ -683,6 +874,48 @@ void Lower::metadata() {
   opts->addOperand(MDNode::get(C, {str("air.compile.framebuffer_fetch_enable")}));
 }
 
+// The back end splits a vector of bytes in private memory into single bytes, which makes
+// `uchar16 t[4]` 2.6 times as slow as `uint4 t[4]`, unless both the variable and the access
+// are made of words. (It does not in other memory.)
+void widenPrivateBytes(Function &f) {
+  const DataLayout &dl = f.getDataLayout();
+  for (Instruction &i : make_early_inc_range(instructions(f))) {
+    if (auto *a = dyn_cast<AllocaInst>(&i)) {
+      Type *t = a->getAllocatedType();
+      while (auto *at = dyn_cast<ArrayType>(t)) t = at->getElementType();
+      if (auto *st = dyn_cast<StructType>(t); st && st->getNumElements() == 1) t = st->getElementType(0); // a union
+      uint64_t size = dl.getTypeAllocSize(a->getAllocatedType());
+      if (t->getScalarSizeInBits() >= 32 || t->getScalarSizeInBits() < 8 || size % 4 || a->isArrayAllocation()) continue;
+      a->setAllocatedType(ArrayType::get(Type::getInt32Ty(f.getContext()), size / 4));
+      a->setAlignment(std::max(a->getAlign(), Align(4)));
+      continue;
+    }
+    auto *l = dyn_cast<LoadInst>(&i);
+    auto *s = dyn_cast<StoreInst>(&i);
+    if (!l && !s) continue;
+    auto *t = dyn_cast<FixedVectorType>(getLoadStoreType(&i));
+    if (!t || !t->getElementType()->isIntegerTy(8) || getLoadStoreAddressSpace(&i) != kPrivate) continue;
+    if (t->getNumElements() % 4 || getLoadStoreAlignment(&i) < 4 || (l ? l->isVolatile() : s->isVolatile())) continue;
+    IRBuilder<> b(&i);
+    unsigned n = t->getNumElements() / 4;
+    Type *i32 = b.getInt32Ty();
+    if (n == 1) { // a bitcast to one word becomes four stores again; through two words it does not
+      if (l) {
+        l->replaceAllUsesWith(b.CreateBitCast(b.CreateAlignedLoad(i32, l->getPointerOperand(), l->getAlign()), t));
+      } else {
+        Value *v = b.CreateShuffleVector(s->getValueOperand(), Constant::getNullValue(t), ArrayRef<int>{0, 1, 2, 3, 4, 5, 6, 7});
+        v = b.CreateExtractElement(b.CreateBitCast(v, FixedVectorType::get(i32, 2)), uint64_t(0));
+        b.CreateAlignedStore(v, s->getPointerOperand(), s->getAlign());
+      }
+    } else {
+      auto *w = FixedVectorType::get(i32, n);
+      if (l) l->replaceAllUsesWith(b.CreateBitCast(b.CreateAlignedLoad(w, l->getPointerOperand(), l->getAlign()), t));
+      else b.CreateAlignedStore(b.CreateBitCast(s->getValueOperand(), w), s->getPointerOperand(), s->getAlign());
+    }
+    i.eraseFromParent();
+  }
+}
+
 bool Lower::run() {
   for (GlobalVariable &g : M.globals()) // SPIR-V does not say so itself
     if (g.getAddressSpace() == kConstant && g.hasInitializer()) g.setConstant(true);
@@ -697,17 +930,33 @@ bool Lower::run() {
     f->eraseFromParent();
   }
   optimize();
-  if (!inlineAll() || !moveConstants() || !checkCalls()) return false;
+  bool inlined = inlineAll();
+  dropLatchMarks(M);
+  if (!inlined || !moveConstants() || !checkCalls()) return false;
 
   for (Function &f : M)
-    if (!f.isDeclaration()) kernels.push_back(&f);
+    if (!f.isDeclaration() && f.getCallingConv() == CallingConv::SPIR_KERNEL) kernels.push_back(&f);
   if (!collectGlobals()) return false;
   SmallVector<Constant *, 16> vars;
   for (GlobalVariable &g : M.globals())
     if (g.getAddressSpace() == kThreadgroup || globals.count(&g)) vars.push_back(&g);
   convertUsersOfConstantsToInstructions(vars);
+  bool calls_use_globals = false;
+  for (Function *f : called)
+    for (auto &[g, at] : globals) {
+      auto mine = [&](Use &u) { return isa<Instruction>(u.getUser()) && cast<Instruction>(u.getUser())->getFunction() == f; };
+      if (!any_of(g->uses(), mine)) continue;
+      IRBuilder<> b(&*f->getEntryBlock().getFirstInsertionPt());
+      Value *root = b.CreateCall(M.getOrInsertFunction("__mcl_root", FunctionType::get(PointerType::get(C, kConstant), false)));
+      Value *base = b.CreateLoad(PointerType::get(C, g->getAddressSpace()), b.CreateConstInBoundsGEP1_64(I8, root, offsetof(Root, globals)));
+      g->replaceUsesWithIf(b.CreateConstInBoundsGEP1_64(I8, base, at), mine);
+      calls_use_globals = true;
+    }
+  threadInputs();
   for (unsigned i = 0, n = kernels.size(); i < n; i++)
     if (!rewriteKernel(kernels[i], i)) return false;
+  if (calls_use_globals)
+    for (KernelInfo &k : P.kernels) k.uses_globals = true;
   for (GlobalVariable &g : make_early_inc_range(M.globals())) {
     if (g.getAddressSpace() != kThreadgroup && !globals.count(&g)) continue;
     g.replaceAllUsesWith(PoisonValue::get(g.getType()));
@@ -729,7 +978,8 @@ bool Lower::run() {
     mpm.addPass(GlobalDCEPass());
     mpm.addPass(StripDeadPrototypesPass());
   });
-  for (Function *f : kernels) guardPrivateReads(*f);
+  for (Function &f : M)
+    if (!f.isDeclaration()) widenPrivateBytes(f), guardPrivateReads(f);
   metadata();
 
   raw_string_ostream os(why);

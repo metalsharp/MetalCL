@@ -14,3 +14,5 @@ removing the workaround. Seen on an Apple M6 with macOS 27.3.
 | An integer made from a constant NaN or infinity is undefined, and so is what depends on it: `select(v, -v, int4(v) & 1)` is 0. | `sinpi`, `cospi`, `tanpi` (`__clc_piArgReductionS`) and `expm1` hide the value they convert (`defineConversions`) | `tests/gpu/folding.py` |
 | The back end folds reads of constant aggregates it should not | `externally_initialized` on them | Probe |
 | Constants are aligned to 32 bytes at most | Larger ones whose address is observed go in the program's buffer | CTS `basic`, `kernel_memory_alignment_constant` |
+| A vector of bytes in private memory is loaded and stored byte by byte | The variable and the access are made of words (`widenPrivateBytes`) | `uchar16 t[4]` took 2.5 times as long as with Apple's OpenCL, and takes the same now |
+| A large loop body with hundreds of `switch` statements crashes the Metal compiler (`XPC_ERROR_CONNECTION_INTERRUPTED`) | None in general; Apple's OpenCL fails on it too. libclc's `shuffle` was written that way, so we have our own (`shuffle.cl`). | 16 calls of a 16-way `switch` on a `uchar16`, in a loop |

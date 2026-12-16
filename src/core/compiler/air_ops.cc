@@ -245,7 +245,9 @@ Value *hide(IRBuilder<> &b, Value *v) {
   Function *f = b.GetInsertBlock()->getParent();
   IRBuilder<> e(&*f->getEntryBlock().getFirstInsertionPt());
   Type *i32 = b.getInt32Ty(), *t = v->getType(), *it = t->getWithNewType(b.getIntNTy(t->getScalarSizeInBits()));
-  Value *dims = e.CreateLoad(i32, e.CreateConstInBoundsGEP1_64(e.getInt8Ty(), f->getArg(0), offsetof(Root, work_dim)));
+  unsigned root = 0; // of a kernel; threadInputs() says where it is in another function
+  f->getFnAttribute("mcl-root").getValueAsString().getAsInteger(10, root);
+  Value *dims = e.CreateLoad(i32, e.CreateConstInBoundsGEP1_64(e.getInt8Ty(), f->getArg(root), offsetof(Root, work_dim)));
   Value *zero = e.CreateZExtOrTrunc(e.CreateAnd(dims, 256), it->getScalarType()); // it is 1, 2 or 3
   if (auto *vt = dyn_cast<FixedVectorType>(t)) zero = b.CreateVectorSplat(vt->getNumElements(), zero);
   return b.CreateBitCast(b.CreateXor(b.CreateBitCast(v, it), zero), t);
@@ -581,7 +583,9 @@ bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
   for (Instruction *i : work) {
     IRBuilder<> b(i);
     if (isa<UnreachableInst>(i)) { // the back end mishandles it
-      b.CreateRetVoid();
+      Type *t = i->getFunction()->getReturnType();
+      if (t->isVoidTy()) b.CreateRetVoid();
+      else b.CreateRet(Constant::getNullValue(t));
       i->eraseFromParent();
       continue;
     }

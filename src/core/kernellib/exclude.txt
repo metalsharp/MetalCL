@@ -23,3 +23,7 @@ opencl/math/native_rsqrt.cl
 opencl/math/native_sin.cl
 opencl/math/native_sqrt.cl
 opencl/math/native_tan.cl
+clc/misc/clc_shuffle.cl   # shuffle.cl
+clc/misc/clc_shuffle2.cl
+opencl/misc/shuffle.cl
+opencl/misc/shuffle2.cl

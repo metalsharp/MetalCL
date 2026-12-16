@@ -63,6 +63,7 @@ scripts/build-wine-module.sh arm64 WINE build/arm64/lib build/wine-arm64
 | --- | --- |
 | `METALCL_LOG=1` | Prints errors, with the reason, to standard error |
 | `METALCL_DUMP=DIR` | Writes each stage of every compilation to `DIR` |
+| `METALCL_CALLS=1` | Calls every function it can instead of inlining, which otherwise only very large kernels do. For tests; use it with `METALCL_CACHE=0`. |
 | `METALCL_CACHE_DIR=DIR` | Where compiled kernels are kept, instead of `~/Library/Caches/MetalCL` |
 
 `bin/mclc file.cl [options]` compiles a kernel without running it.
