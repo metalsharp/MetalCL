@@ -1,6 +1,6 @@
 # Performance
 
-Measured on an Apple M6 (12-core GPU), macOS 27.3, against Apple's OpenCL on the same Mac. MetalCL runs the x86_64 build through Rosetta for a like-for-like comparison with Apple's framework; the native arm64 build is the same or faster.
+Measured on an Apple M6 (12-core GPU), macOS 27.3, against Apple's OpenCL on the same Mac. The same native arm64 program loads each library in turn; each figure is the best of three runs, taken with the GPU otherwise idle.
 
 "MetalCL's speed" is how many times as fast as Apple it is: above 1 is faster, below 1 is slower.
 
