@@ -11,7 +11,7 @@ namespace mcl {
 const char kDeviceExtensions[] =
     "cl_khr_byte_addressable_store cl_khr_global_int32_base_atomics cl_khr_global_int32_extended_atomics "
     "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_3d_image_writes "
-    "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_create_command_queue cl_khr_il_program "
+    "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_mipmap_image cl_khr_mipmap_image_writes cl_khr_create_command_queue cl_khr_il_program "
     "cl_khr_device_uuid cl_khr_extended_bit_ops cl_khr_extended_versioning cl_khr_integer_dot_product "
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
@@ -46,6 +46,7 @@ static id<MTLSamplerState> makeSampler(id<MTLDevice> d, unsigned mode, bool opaq
                                                 MTLSamplerAddressModeMirrorRepeat};
   s.sAddressMode = s.tAddressMode = s.rAddressMode = modes[mode];
   s.borderColor = opaque ? MTLSamplerBorderColorOpaqueBlack : MTLSamplerBorderColorTransparentBlack;
+  s.mipFilter = MTLSamplerMipFilterNearest; // kernels give a whole level (cl_khr_mipmap_image)
   s.supportArgumentBuffers = YES;
   return [d newSamplerStateWithDescriptor:s];
 }
@@ -195,7 +196,9 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_GLOBAL_MEM_SIZE: return l(d->global_mem);
   case CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE: return l(d->max_alloc);
   case CL_DEVICE_MAX_CONSTANT_ARGS: return u(31);
-  case CL_DEVICE_MAX_GLOBAL_VARIABLE_SIZE: case CL_DEVICE_GLOBAL_VARIABLE_PREFERRED_TOTAL_SIZE: return z(0);
+  // Program-scope variables are in one buffer for each built program (runtime/program.mm).
+  case CL_DEVICE_MAX_GLOBAL_VARIABLE_SIZE: return z(64u << 20);
+  case CL_DEVICE_GLOBAL_VARIABLE_PREFERRED_TOTAL_SIZE: return z(64u << 20);
   case CL_DEVICE_LOCAL_MEM_TYPE: return u(CL_LOCAL);
   case CL_DEVICE_LOCAL_MEM_SIZE: return l(d->local_mem);
   case CL_DEVICE_ERROR_CORRECTION_SUPPORT: return b(false);
@@ -224,7 +227,9 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
     std::vector<cl_name_version> v;
     for (const char *n : {"__opencl_c_3d_image_writes", "__opencl_c_atomic_order_acq_rel", "__opencl_c_atomic_order_seq_cst",
                           "__opencl_c_atomic_scope_device", "__opencl_c_images", "__opencl_c_int64", "__opencl_c_read_write_images",
-                          "__opencl_c_subgroups", "__opencl_c_integer_dot_product_input_4x8bit", "__opencl_c_integer_dot_product_input_4x8bit_packed"})
+                          "__opencl_c_subgroups", "__opencl_c_integer_dot_product_input_4x8bit", "__opencl_c_integer_dot_product_input_4x8bit_packed",
+                          "__opencl_c_work_group_collective_functions", "__opencl_c_program_scope_global_variables",
+                          "__opencl_c_generic_address_space", "__opencl_c_pipes"})
       for (cl_version ver : {CL_MAKE_VERSION(3, 0, 0), CL_MAKE_VERSION(3, 1, 0)}) {
         cl_name_version nv{ver, {}};
         strlcpy(nv.name, n, sizeof nv.name);
@@ -250,7 +255,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_PARTITION_AFFINITY_DOMAIN: return l(0);
   case CL_DEVICE_PARTITION_TYPE: return i.bytes(nullptr, 0);
   case CL_DEVICE_REFERENCE_COUNT: return u(1);
-  case CL_DEVICE_SVM_CAPABILITIES: return l(offersSvm(d) ? CL_DEVICE_SVM_COARSE_GRAIN_BUFFER : 0);
+  case CL_DEVICE_SVM_CAPABILITIES: return l(offersSvm(d) ? CL_DEVICE_SVM_COARSE_GRAIN_BUFFER | CL_DEVICE_SVM_FINE_GRAIN_BUFFER : 0);
   case CL_DEVICE_PREFERRED_PLATFORM_ATOMIC_ALIGNMENT: case CL_DEVICE_PREFERRED_GLOBAL_ATOMIC_ALIGNMENT:
   case CL_DEVICE_PREFERRED_LOCAL_ATOMIC_ALIGNMENT: return u(0);
   case CL_DEVICE_MAX_NUM_SUB_GROUPS: return u(d->max_wg / 32);
@@ -262,8 +267,12 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
     return l(CL_DEVICE_ATOMIC_ORDER_RELAXED | CL_DEVICE_ATOMIC_ORDER_ACQ_REL | CL_DEVICE_ATOMIC_ORDER_SEQ_CST |
              CL_DEVICE_ATOMIC_SCOPE_WORK_ITEM | CL_DEVICE_ATOMIC_SCOPE_WORK_GROUP | CL_DEVICE_ATOMIC_SCOPE_DEVICE);
   case CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT: return b(true);
-  case CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT: case CL_DEVICE_GENERIC_ADDRESS_SPACE_SUPPORT: case CL_DEVICE_PIPE_SUPPORT: return b(false);
-  case CL_DEVICE_MAX_PIPE_ARGS: case CL_DEVICE_PIPE_MAX_ACTIVE_RESERVATIONS: case CL_DEVICE_PIPE_MAX_PACKET_SIZE: return u(0);
+  case CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT: return b(true);
+  case CL_DEVICE_GENERIC_ADDRESS_SPACE_SUPPORT: return b(true); // compiler/generic.cc
+  case CL_DEVICE_PIPE_SUPPORT: return b(true); // kernellib/pipe.cl
+  case CL_DEVICE_MAX_PIPE_ARGS: return u(16);
+  case CL_DEVICE_PIPE_MAX_ACTIVE_RESERVATIONS: return u(1u << 16); // a reservation is a number, kept nowhere
+  case CL_DEVICE_PIPE_MAX_PACKET_SIZE: return u(kPipeMaxPacket);
   case CL_DEVICE_PREFERRED_WORK_GROUP_SIZE_MULTIPLE: return z(32);
   case CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES: return l(0);
   // cl_ext_float_atomics
@@ -306,7 +315,8 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityLiteralSampler, SpvCapabilityGroupNonUniform, SpvCapabilityGroupNonUniformVote, SpvCapabilityGroupNonUniformArithmetic,
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
-      SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT};
+      SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT,
+      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes};
   auto strings = [&](const char *const *list, size_t n) {
     std::vector<const char *> v;
     for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));

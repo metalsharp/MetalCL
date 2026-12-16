@@ -1,5 +1,6 @@
 // The compiler library's entry point: links modules and runs the stages in order.
 #include "internal.h"
+#include "air_private.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/DiagnosticInfo.h"
@@ -50,6 +51,10 @@ struct Library {
 
   // Adds what `m` uses, and what that uses in turn.
   bool link(Module &m, std::string &log) const {
+    dispatchGeneric(m, [&](StringRef n) {
+      Function *f = m.getFunction(n);
+      return find(n) >= 0 || (f && !f->isDeclaration());
+    });
     for (bool more = true; more;) {
       more = false;
       std::set<int> need;

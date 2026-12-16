@@ -16,6 +16,11 @@ void defineConversions(llvm::Module &m); // before optimizing
 bool lowerIntrinsics(llvm::Module &, bool fast_math, std::string &why);
 void guardPrivateReads(llvm::Function &);
 
+// The generic address space (generic.cc): built-ins that take generic pointers, defined before
+// the kernel library is linked, and what inlining leaves of generic pointers, after it.
+void dispatchGeneric(llvm::Module &, llvm::function_ref<bool(llvm::StringRef)> available);
+bool lowerGeneric(llvm::Module &, std::string &why);
+
 // Declares an AIR function: `pure` ones neither touch memory nor depend on other threads.
 llvm::FunctionCallee airFunction(llvm::Module &, const llvm::Twine &name, llvm::Type *ret, llvm::ArrayRef<llvm::Type *> args, bool pure);
 

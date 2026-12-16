@@ -16,10 +16,10 @@ CLC = os.path.join(ROOT, "vendor", "libclc")
 OURS = os.path.join(ROOT, "src", "core", "kernellib")
 
 FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-nostdlib", "-cl-no-stdinc",
-         "-cl-std=CL3.1", "-Xclang", "-cl-ext=-all,+cl_clang_storage_class_specifiers,+__cl_clang_function_pointers,+cl_khr_fp16,"
+         "-cl-std=CL3.1", "-Xclang", "-cl-ext=-all,+cl_clang_storage_class_specifiers,+__cl_clang_function_pointers,+__cl_clang_function_scope_local_variables,+cl_khr_fp16,"
          "+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,+cl_khr_local_int32_base_atomics,"
          "+cl_khr_local_int32_extended_atomics,"
-         "+cl_khr_3d_image_writes,+cl_khr_depth_images,+cl_khr_subgroups,+cl_khr_subgroup_extended_types,"
+         "+cl_khr_3d_image_writes,+cl_khr_depth_images,+cl_khr_mipmap_image,+cl_khr_mipmap_image_writes,+cl_khr_subgroups,+cl_khr_subgroup_extended_types,"
          "+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_ballot,+cl_khr_subgroup_non_uniform_arithmetic,"
          "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_khr_subgroup_clustered_reduce,"
          "+cl_khr_subgroup_rotate,+cl_khr_integer_dot_product,+cl_khr_extended_bit_ops,"
@@ -30,6 +30,9 @@ FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-no
          "-ffp-contract=off", "-fdiscard-value-names", "-Wno-unknown-assumption", "-Wno-everything",
          "-D__CLC_PRIVATE_ADDRSPACE_VAL=0", "-D__CLC_GENERIC_ADDRSPACE_VAL=4", "-DFP_FAST_FMAF=1", "-DFP_FAST_FMA_HALF=1",
          "-I", os.path.join(CLC, "clc", "include"), "-I", os.path.join(CLC, "opencl", "include"), "-I", OURS]
+
+# Our files that need more of OpenCL C than the rest.
+FILE_FLAGS = {"pipe.cl": ["-Xclang", "-cl-ext=+__opencl_c_generic_address_space,+__opencl_c_pipes"]}
 
 # Symbols in a piece of the library, roughly. A build loads only the pieces that it needs.
 PIECE = 48
@@ -82,7 +85,7 @@ def main():
                 cmd = [tool("llvm-as"), f, "-o", out + ".tmp"]
             else:
                 if f.startswith((OURS, gen)):
-                    extra = ["-Xclang", "-fdeclare-opencl-builtins"]
+                    extra = ["-Xclang", "-fdeclare-opencl-builtins", *FILE_FLAGS.get(os.path.basename(f), [])]
                 cmd = [tool("clang"), *FLAGS, *extra, "-I", os.path.dirname(f), f, "-o", out + ".tmp"]
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode:

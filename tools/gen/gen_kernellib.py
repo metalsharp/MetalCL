@@ -168,28 +168,29 @@ def image_air():
     for k, (tex, n, layer) in KINDS.items():
         ity = "i32" if n == 1 else f"<{n} x i32>"
         fty = f"<{n} x float>"
-        # OpenCL C passes int3 as <3 x i32>.
+        # OpenCL C passes int3 as <3 x i32>. Textures other than buffers take a mipmap level.
+        lv_p, lv_a, lv_d = ("", "", "") if k == "buf" else (", i32 %lv", ", i32 %lv", ", i32")
         for p, (suf, vty, _) in PIXELS.items():
             l_t, l_a, l_d = (", i32 %l", ", i32 %l", ", i32") if layer else ("", "", "")
-            lod_a, lod_d = ("", "") if k == "buf" else (", i32 0", ", i32")
             for acc, code in (("ro", 1 if k == "buf" else 0), ("rw", 3)):
-                o.append(f"""define spir_func {vty} @__mcl_read_{k}_{acc}_{p}(ptr addrspace(1) %t, {ity} %c{l_t}) alwaysinline nounwind {{
-  %r = call {{ {vty}, i8 }} @air.read_{tex}.{suf}(ptr addrspace(1) %t, {ity} %c{l_a}{lod_a}, i32 {code})
+                o.append(f"""define spir_func {vty} @__mcl_read_{k}_{acc}_{p}(ptr addrspace(1) %t, {ity} %c{l_t}{lv_p}) alwaysinline nounwind {{
+  %r = call {{ {vty}, i8 }} @air.read_{tex}.{suf}(ptr addrspace(1) %t, {ity} %c{l_a}{lv_a}, i32 {code})
   %v = extractvalue {{ {vty}, i8 }} %r, 0
   ret {vty} %v
 }}""")
-            o.append(f"declare {{ {vty}, i8 }} @air.read_{tex}.{suf}(ptr addrspace(1), {ity}{l_d}{lod_d}, i32) nounwind memory(read)")
+            o.append(f"declare {{ {vty}, i8 }} @air.read_{tex}.{suf}(ptr addrspace(1), {ity}{l_d}{lv_d}, i32) nounwind memory(read)")
             for acc, code in (("wo", 2), ("rw", 3)):
                 fence = f"\n  call void @air.fence_{tex}(ptr addrspace(1) %t)" if acc == "rw" else ""
-                o.append(f"""define spir_func void @__mcl_write_{k}_{acc}_{p}(ptr addrspace(1) %t, {ity} %c{l_t}, {vty} %v) alwaysinline nounwind {{
-  call void @air.write_{tex}.{suf}(ptr addrspace(1) %t, {ity} %c{l_a}, {vty} %v{lod_a}, i32 {code}){fence}
+                o.append(f"""define spir_func void @__mcl_write_{k}_{acc}_{p}(ptr addrspace(1) %t, {ity} %c{l_t}, {vty} %v{lv_p}) alwaysinline nounwind {{
+  call void @air.write_{tex}.{suf}(ptr addrspace(1) %t, {ity} %c{l_a}, {vty} %v{lv_a}, i32 {code}){fence}
   ret void
 }}""")
-            o.append(f"declare void @air.write_{tex}.{suf}(ptr addrspace(1), {ity}{l_d}, {vty}{lod_d}, i32) nounwind")
+            o.append(f"declare void @air.write_{tex}.{suf}(ptr addrspace(1), {ity}{l_d}, {vty}{lv_d}, i32) nounwind")
         o.append(f"declare void @air.fence_{tex}(ptr addrspace(1)) nounwind")
         if k != "buf":
-            o.append(f"""define spir_func <4 x float> @__mcl_sample_{k}(ptr addrspace(1) %t, ptr addrspace(2) %s, {fty} %c{l_t}) alwaysinline nounwind {{
-  %r = call {{ <4 x float>, i8 }} @air.sample_{tex}.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, {fty} %c{l_a}, i1 true, {ity} zeroinitializer, i1 true, float 0.0, float 0.0, i32 0)
+            # The level is explicit, a whole number: the Metal samplers' mip filter is nearest.
+            o.append(f"""define spir_func <4 x float> @__mcl_sample_{k}(ptr addrspace(1) %t, ptr addrspace(2) %s, {fty} %c{l_t}, float %lv) alwaysinline nounwind {{
+  %r = call {{ <4 x float>, i8 }} @air.sample_{tex}.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, {fty} %c{l_a}, i1 true, {ity} zeroinitializer, i1 true, float %lv, float 0.0, i32 0)
   %v = extractvalue {{ <4 x float>, i8 }} %r, 0
   ret <4 x float> %v
 }}
@@ -208,14 +209,17 @@ def image():
     for k, (tex, n, layer) in KINDS.items():
         ity, fty = ("int" if n == 1 else f"int{n}"), f"float{n}"
         l = ", uint l" if layer else ""
+        lv = "" if k == "buf" else ", int lv"
         for p, (_, _, cty) in PIXELS.items():
             for acc in ("ro", "rw"):
-                o.append(f"{cty} __mcl_read_{k}_{acc}_{p}(global void *t, {ity} c{l}) AIR(\"__mcl_read_{k}_{acc}_{p}\");")
+                o.append(f"{cty} __mcl_read_{k}_{acc}_{p}(global void *t, {ity} c{l}{lv}) AIR(\"__mcl_read_{k}_{acc}_{p}\");")
             for acc in ("wo", "rw"):
-                o.append(f"void __mcl_write_{k}_{acc}_{p}(global void *t, {ity} c{l}, {cty} v) AIR(\"__mcl_write_{k}_{acc}_{p}\");")
+                o.append(f"void __mcl_write_{k}_{acc}_{p}(global void *t, {ity} c{l}, {cty} v{lv}) AIR(\"__mcl_write_{k}_{acc}_{p}\");")
         if k != "buf":
-            o.append(f"float4 __mcl_sample_{k}(global void *t, constant void *s, {fty} c{l}) AIR(\"__mcl_sample_{k}\");")
+            o.append(f"float4 __mcl_sample_{k}(global void *t, constant void *s, {fty} c{l}, float lv) AIR(\"__mcl_sample_{k}\");")
     for im, (k, dims, layer, depth) in IMAGES.items():
+        mip = k != "buf"
+        z = ", 0" if mip else ""
         for acc, q in (("ro", "read_only"), ("wo", "write_only"), ("rw", "read_write")):
             ty = f"{q} {im}_t"
             o.append(f"CONSTFN constant struct mcl_image *desc({ty} im) AIR(\"__mcl_image.{im}.{acc}\");")
@@ -223,6 +227,8 @@ def image():
             o.append(f"CONSTFN int get_image_width({ty} im) {{ return desc(im)->width; }}")
             o.append(f"CONSTFN int get_image_channel_data_type({ty} im) {{ return desc(im)->type; }}")
             o.append(f"CONSTFN int get_image_channel_order({ty} im) {{ return desc(im)->order; }}")
+            if mip:
+                o.append(f"CONSTFN int get_image_num_mip_levels({ty} im) {{ return desc(im)->levels; }}")
             if dims >= 2:
                 o.append(f"CONSTFN int get_image_height({ty} im) {{ return desc(im)->height; }}")
                 d = "(int2)(desc(im)->width, desc(im)->height)" if dims == 2 else "(int4)(desc(im)->width, desc(im)->height, desc(im)->depth, 0)"
@@ -241,12 +247,12 @@ def image():
                     continue
                 ret, post = ("float", ".x") if depth else (cty, "")
                 if acc != "wo":
-                    o.append(f"FN {ret} read_image{p}({ty} im, int{cw} c) {{ return __mcl_read_{k}_{acc}_{p}(desc(im)->tex, {tc}{lay}){post}; }}")
-                else:
-                    pass
+                    o.append(f"FN {ret} read_image{p}({ty} im, int{cw} c) {{ return __mcl_read_{k}_{acc}_{p}(desc(im)->tex, {tc}{lay}{z}){post}; }}")
                 if acc != "ro":
                     v = "(float4)(v, 0, 0, 1)" if depth else "v"
-                    o.append(f"FN void write_image{p}({ty} im, int{cw} c, {ret} v) {{ __mcl_write_{k}_{acc}_{p}(desc(im)->tex, {tc}{lay}, {v}); }}")
+                    o.append(f"FN void write_image{p}({ty} im, int{cw} c, {ret} v) {{ __mcl_write_{k}_{acc}_{p}(desc(im)->tex, {tc}{lay}, {v}{z}); }}")
+                    if mip: # cl_khr_mipmap_image_writes
+                        o.append(f"FN void write_image{p}({ty} im, int{cw} c, int lod, {ret} v) {{ __mcl_write_{k}_{acc}_{p}(desc(im)->tex, {tc}{lay}, {v}, lod); }}")
             if not depth:
                 if acc != "wo":
                     o.append(f"FN half4 read_imageh({ty} im, int{cw} c) {{ return convert_half4(read_imagef(im, c)); }}")
@@ -254,33 +260,60 @@ def image():
                     o.append(f"FN void write_imageh({ty} im, int{cw} c, half4 v) {{ write_imagef(im, c, convert_float4(v)); }}")
             if acc != "ro" or k == "buf":
                 continue
-            # With a sampler. Nearest filtering is done on integer coordinates, as the
-            # specification defines it; linear filtering is the hardware's.
+            # With a sampler, at a mipmap level. Nearest filtering is done on integer coordinates, as
+            # the specification defines it; linear filtering is the hardware's.
             axes = ["width", "height", "depth"][:dims]
             comp = ["x", "y", "z"]
             ca = (lambda i: "c" if comps == 1 else f"c.{comp[i]}")
+            size = lambda i: f"max(d->{axes[i]} >> lv, 1)"
             for p, (_, _, cty) in PIXELS.items():
                 if depth and p != "f":
                     continue
                 ret, post = ("float", ".x") if depth else (cty, "")
                 for ct in ("int", "float"):
-                    b = [f"FN {ret} read_image{p}({ty} im, sampler_t smp, {ct}{cw} c) {{",
-                         "  constant struct mcl_image *d = desc(im); uint s = bits(smp); bool out = false;"]
+                    b = [f"FN static {ret} sread_{p}({ty} im, uint s, {ct}{cw} c, int lv) {{",
+                         "  constant struct mcl_image *d = desc(im); bool out = false;"]
                     if layer:
                         cl = ca(dims)
                         b.append(f"  uint l = clamp((int){'rint(' + cl + ')' if ct == 'float' else cl}, 0, d->array_size - 1);")
                     la = ", l" if layer else ""
                     if ct == "float" and p == "f":
-                        u = ", ".join(f"unit({ca(i)}, d->{axes[i]}, s)" for i in range(dims))
+                        u = ", ".join(f"unit({ca(i)}, {size(i)}, s)" for i in range(dims))
                         u = f"(float2)({u}, 0.5f)" if dims == 1 else f"(float{dims})({u})"
-                        b.append(f"  if (s & CLK_FILTER_LINEAR) return __mcl_sample_{k}(d->tex, sampler_for(s, d), {u}{la}){post};")
-                    i = ", ".join(f"texel({ca(i)}, d->{axes[i]}, s, &out)" for i in range(dims))
+                        b.append(f"  if (s & CLK_FILTER_LINEAR) return __mcl_sample_{k}(d->tex, sampler_for(s, d), {u}{la}, (float)lv){post};")
+                    i = ", ".join(f"texel({ca(i)}, {size(i)}, s, &out)" for i in range(dims))
                     i = f"(int2)({i}, 0)" if dims == 1 else f"(int{dims})({i})"
                     b.append(f"  int{max(dims, 2)} i = {i};")
-                    b.append(f"  {cty} v = __mcl_read_{k}_ro_{p}(d->tex, i{la});")
+                    b.append(f"  {cty} v = __mcl_read_{k}_ro_{p}(d->tex, i{la}, lv);")
                     b.append(f"  {ret} e = {'0.0f' if depth else f'border_{p}(d)'};\n  return out ? e : v{post};\n}}")
                     o.append("\n".join(b))
+                    o.append(f"FN {ret} read_image{p}({ty} im, sampler_t smp, {ct}{cw} c) {{ return sread_{p}(im, bits(smp), c, 0); }}")
+                # cl_khr_mipmap_image: a level of detail, or gradients that give one.
+                fw = "" if comps == 1 else cw
+                linear = p == "f"
+                b = [f"FN {ret} read_image{p}({ty} im, sampler_t smp, float{fw} c, float lod) {{",
+                     "  uint s = bits(smp); int top = desc(im)->levels - 1;",
+                     "  lod = mip_lod(lod, s);"]
+                if linear:
+                    b += ["  if (s & MCL_MIP_LINEAR && lod > 0.0f) {",
+                          "    int l0 = min((int)floor(lod), top); float f = lod - l0;",
+                          f"    {ret} v = sread_{p}(im, s, c, l0);",
+                          f"    return l0 == top || f == 0.0f ? v : mix(v, sread_{p}(im, s, c, l0 + 1), f);",
+                          "  }"]
+                b += [f"  return sread_{p}(im, s, c, mip_nearest(lod, top));", "}"]
+                o.append("\n".join(b))
+                gw = {1: "", 2: "2", 3: "4"}[dims]
+                scale = {1: "(float)d->width", 2: "(float2)(d->width, d->height)", 3: "(float4)(d->width, d->height, d->depth, 0)"}[dims]
+                o.append(f"""FN {ret} read_image{p}({ty} im, sampler_t smp, float{fw} c, float{gw} gx, float{gw} gy) {{
+  constant struct mcl_image *d = desc(im);
+  if (bits(smp) & CLK_NORMALIZED_COORDS_TRUE) gx *= {scale}, gy *= {scale};
+  return read_image{p}(im, smp, c, log2(fmax(length(gx), length(gy))));
+}}""")
             if not depth:
+                fw = "" if comps == 1 else cw
+                gw = {1: "", 2: "2", 3: "4"}[dims]
+                o.append(f"FN half4 read_imageh({ty} im, sampler_t s, float{fw} c, float lod) {{ return convert_half4(read_imagef(im, s, c, lod)); }}")
+                o.append(f"FN half4 read_imageh({ty} im, sampler_t s, float{fw} c, float{gw} gx, float{gw} gy) {{ return convert_half4(read_imagef(im, s, c, gx, gy)); }}")
                 for ct in ("int", "float"):
                     o.append(f"FN half4 read_imageh({ty} im, sampler_t s, {ct}{cw} c) {{ return convert_half4(read_imagef(im, s, c)); }}")
     return "\n".join(o)

@@ -460,9 +460,32 @@ API cl_int CL_API_CALL clEnqueueMigrateMemObjects(cl_command_queue q, cl_uint c,
   @autoreleasepool { return submit(newCommand(q, CL_COMMAND_MIGRATE_MEM_OBJECTS), n, l, ev); }
 }
 
-// Pipes are not offered.
-API cl_mem CL_API_CALL clCreatePipe(cl_context c, cl_mem_flags, cl_uint, cl_uint, const cl_pipe_properties *, cl_int *err) {
-  if (err) *err = valid(c) ? CL_INVALID_OPERATION : CL_INVALID_CONTEXT;
-  return nullptr;
+// A pipe is a buffer that only kernels use: a header of 64 bytes (read and write counts, the
+// number of packets and their size), then the packets, as kernellib/pipe.cl has them.
+API cl_mem CL_API_CALL clCreatePipe(cl_context c, cl_mem_flags flags, cl_uint packet_size, cl_uint packets, const cl_pipe_properties *props, cl_int *err) {
+  auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
+  if (!valid(c)) return fail(CL_INVALID_CONTEXT);
+  if (flags & ~(cl_mem_flags)(CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS) || (props && *props)) return fail(CL_INVALID_VALUE);
+  if (!packet_size || packet_size > kPipeMaxPacket || !packets) return fail(CL_INVALID_PIPE_SIZE);
+  size_t size = 64 + (size_t)packet_size * packets;
+  if (size > c->devices[0]->max_alloc) return fail(CL_INVALID_PIPE_SIZE);
+  cl_mem m = makeBuffer(c, nullptr, CL_MEM_READ_WRITE, size, nullptr, err);
+  if (!m) return nullptr;
+  m->type = CL_MEM_OBJECT_PIPE;
+  m->flags = flags ? flags : CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS;
+  m->packet_size = packet_size, m->packets = packets;
+  if (props) m->properties = {0};
+  uint32_t header[16] = {0, 0, packets, packet_size};
+  memcpy(m->contents(), header, sizeof header);
+  return m;
 }
-API cl_int CL_API_CALL clGetPipeInfo(cl_mem, cl_pipe_info, size_t, void *, size_t *) { return CL_INVALID_MEM_OBJECT; }
+API cl_int CL_API_CALL clGetPipeInfo(cl_mem m, cl_pipe_info p, size_t size, void *value, size_t *ret) {
+  if (!valid(m) || m->type != CL_MEM_OBJECT_PIPE) return CL_INVALID_MEM_OBJECT;
+  Info i{size, value, ret};
+  switch (p) {
+  case CL_PIPE_PACKET_SIZE: return i.put<cl_uint>(m->packet_size);
+  case CL_PIPE_MAX_PACKETS: return i.put<cl_uint>(m->packets);
+  case CL_PIPE_PROPERTIES: return i.list(m->properties);
+  }
+  return CL_INVALID_VALUE;
+}

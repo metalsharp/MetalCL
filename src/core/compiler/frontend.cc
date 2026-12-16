@@ -25,7 +25,7 @@ namespace mcl {
 static const char kExtensions[] =
     "+cl_khr_byte_addressable_store,+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,"
     "+cl_khr_local_int32_base_atomics,+cl_khr_local_int32_extended_atomics,+cl_khr_fp16,+cl_khr_3d_image_writes,"
-    "+cl_khr_depth_images,+cl_khr_extended_bit_ops,+cl_khr_integer_dot_product,+cl_khr_subgroups,"
+    "+cl_khr_depth_images,+cl_khr_mipmap_image,+cl_khr_mipmap_image_writes,+cl_khr_extended_bit_ops,+cl_khr_integer_dot_product,+cl_khr_subgroups,"
     "+cl_khr_subgroup_ballot,+cl_khr_subgroup_clustered_reduce,+cl_khr_subgroup_extended_types,"
     "+cl_khr_subgroup_non_uniform_arithmetic,+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_rotate,"
     "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_ext_float_atomics";
@@ -35,7 +35,7 @@ static const char kFeatures[] =
     "+__opencl_c_subgroups,+__opencl_c_integer_dot_product_input_4x8bit,"
     "+__opencl_c_integer_dot_product_input_4x8bit_packed,+__opencl_c_ext_fp32_global_atomic_add,"
     "+__opencl_c_ext_fp32_global_atomic_min_max,+__opencl_c_ext_fp32_local_atomic_add,"
-    "+__opencl_c_ext_fp32_local_atomic_min_max";
+    "+__opencl_c_ext_fp32_local_atomic_min_max,+__opencl_c_work_group_collective_functions,+__opencl_c_program_scope_global_variables,+__opencl_c_generic_address_space,+__opencl_c_pipes";
 
 namespace {
 // A Windows program's files: backslashes, and drives as Wine has them. The front end sees

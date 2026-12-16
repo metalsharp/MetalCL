@@ -69,7 +69,9 @@ bool mcl::offersSvm(cl_device_id d) {
 API void *CL_API_CALL clSVMAlloc(cl_context c, cl_svm_mem_flags f, size_t size, cl_uint align) {
   if (!valid(c) || !offersSvm(c->devices[0])) return nullptr;
   const cl_svm_mem_flags rw = CL_MEM_READ_WRITE | CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY;
-  if (f & ~rw || __builtin_popcountll(f & rw) > 1) return nullptr; // nor is fine-grained memory offered
+  // Fine-grained buffers are the same memory: it is always mapped, at one address for the CPU and
+  // the GPU, and Apple silicon keeps the two coherent. Atomics that both use at once are not offered.
+  if (f & ~(rw | CL_MEM_SVM_FINE_GRAIN_BUFFER) || __builtin_popcountll(f & rw) > 1) return nullptr;
   if (!size || size > c->devices[0]->max_alloc || align & (align - 1) || align > vm_kernel_page_size) return nullptr;
   @autoreleasepool {
     auto s = allocate(c->mtl(), size);

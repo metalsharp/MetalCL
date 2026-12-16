@@ -8,6 +8,18 @@ CONSTFN static uint bits(sampler_t s) { return __mcl_sampler(s); }
 
 #define ADDRESS(s) ((s) & 0xe)
 
+// Above the CLK_* bits, a sampler made with properties (runtime/context.mm) carries
+// cl_khr_mipmap_image's: the mip filter, then the least and greatest level of detail in
+// 1/256ths, the greatest as 0xfff minus its value so that 0 stands for none.
+#define MCL_MIP_LINEAR 0x40u
+FN static float mip_lod(float lod, uint s) {
+  lod = fmax(lod, (float)((s >> 8) & 0xfff) / 256.0f);
+  uint hi = s >> 20;
+  return hi ? fmin(lod, (float)(0xfff - hi) / 256.0f) : lod;
+}
+// The level that nearest mip filtering takes, as OpenGL defines it.
+FN static int mip_nearest(float lod, int top) { return lod <= 0.5f ? 0 : min((int)ceil(lod + 0.5f) - 1, top); }
+
 // OpenCL 3.1 C specification, "Addressing and Filter Modes", nearest filtering.
 FN static int texel(float u, int n, uint s, bool *out) {
   switch (ADDRESS(s)) {

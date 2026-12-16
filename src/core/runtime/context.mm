@@ -131,18 +131,35 @@ API cl_int CL_API_CALL clSetContextDestructorCallback(cl_context c, void(CL_CALL
 
 // --- Samplers --------------------------------------------------------------------------
 
-static cl_sampler makeSampler(cl_context c, cl_bool norm, cl_addressing_mode a, cl_filter_mode f, std::vector<cl_sampler_properties> list, cl_int *err) {
+struct MipSampling {
+  cl_filter_mode filter = CL_FILTER_NEAREST;
+  float min = 0, max = MAXFLOAT;
+};
+
+// cl_khr_mipmap_image's settings, in the sampler's bits above the CLK_* ones
+// (kernellib/image_common.h): the mip filter, and the range of levels of detail in 1/256ths.
+static uint32_t mipBits(const MipSampling &m) {
+  auto fixed = [](float v) { return (uint32_t)std::min(std::max(v, 0.0f) * 256.0f, 4095.0f); };
+  uint32_t bits = (m.filter == CL_FILTER_LINEAR ? 0x40 : 0) | fixed(m.min) << 8;
+  if (m.max < 4095.0f / 256.0f) bits |= (0xfff - fixed(m.max)) << 20;
+  return bits;
+}
+
+static cl_sampler makeSampler(cl_context c, cl_bool norm, cl_addressing_mode a, cl_filter_mode f, std::vector<cl_sampler_properties> list, cl_int *err,
+                              MipSampling mip = {}) {
   auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
   if (!valid(c)) return fail(CL_INVALID_CONTEXT);
-  if ((norm != CL_TRUE && norm != CL_FALSE) || a < CL_ADDRESS_NONE || a > CL_ADDRESS_MIRRORED_REPEAT || (f != CL_FILTER_NEAREST && f != CL_FILTER_LINEAR))
+  if ((norm != CL_TRUE && norm != CL_FALSE) || a < CL_ADDRESS_NONE || a > CL_ADDRESS_MIRRORED_REPEAT || (f != CL_FILTER_NEAREST && f != CL_FILTER_LINEAR) ||
+      (mip.filter != CL_FILTER_NEAREST && mip.filter != CL_FILTER_LINEAR) || !(mip.min <= mip.max))
     return fail(CL_INVALID_VALUE);
   if (!norm && (a == CL_ADDRESS_REPEAT || a == CL_ADDRESS_MIRRORED_REPEAT)) return fail(CL_INVALID_VALUE);
   auto *s = new _cl_sampler;
   s->context = Ref<_cl_context>(c);
   s->normalized = norm, s->addressing = a, s->filter = f;
   s->properties = std::move(list);
+  s->mip_filter = mip.filter, s->lod_min = mip.min, s->lod_max = mip.max;
   static const uint32_t modes[] = {0, 2, 4, 6, 8}; // none, edge, clamp, repeat, mirrored
-  s->bits = modes[a - CL_ADDRESS_NONE] | (norm ? 1 : 0) | (f == CL_FILTER_NEAREST ? 0x10 : 0x20);
+  s->bits = modes[a - CL_ADDRESS_NONE] | (norm ? 1 : 0) | (f == CL_FILTER_NEAREST ? 0x10 : 0x20) | mipBits(mip);
   if (err) *err = CL_SUCCESS;
   return s;
 }
@@ -151,6 +168,9 @@ API cl_sampler CL_API_CALL clCreateSamplerWithProperties(cl_context c, const cl_
   cl_bool norm = CL_TRUE;
   cl_addressing_mode a = CL_ADDRESS_CLAMP;
   cl_filter_mode f = CL_FILTER_NEAREST;
+  MipSampling mip;
+  // A float property holds the float's bits.
+  auto real = [](cl_sampler_properties v) { float x; uint32_t u = (uint32_t)v; memcpy(&x, &u, 4); return x; };
   std::vector<cl_sampler_properties> list;
   std::set<cl_sampler_properties> seen;
   for (; p; p += 2) {
@@ -161,10 +181,13 @@ API cl_sampler CL_API_CALL clCreateSamplerWithProperties(cl_context c, const cl_
     if (*p == CL_SAMPLER_NORMALIZED_COORDS) norm = p[1];
     else if (*p == CL_SAMPLER_ADDRESSING_MODE) a = p[1];
     else if (*p == CL_SAMPLER_FILTER_MODE) f = p[1];
+    else if (*p == CL_SAMPLER_MIP_FILTER_MODE_KHR) mip.filter = p[1];
+    else if (*p == CL_SAMPLER_LOD_MIN_KHR) mip.min = real(p[1]);
+    else if (*p == CL_SAMPLER_LOD_MAX_KHR) mip.max = real(p[1]);
     else ok = false;
     if (!ok) { if (err) *err = CL_INVALID_VALUE; return nullptr; }
   }
-  return makeSampler(c, norm, a, f, std::move(list), err);
+  return makeSampler(c, norm, a, f, std::move(list), err, mip);
 }
 API cl_int CL_API_CALL clRetainSampler(cl_sampler s) { return retainApi(s, CL_INVALID_SAMPLER); }
 API cl_int CL_API_CALL clReleaseSampler(cl_sampler s) { return releaseApi(s, CL_INVALID_SAMPLER); }
@@ -178,6 +201,9 @@ API cl_int CL_API_CALL clGetSamplerInfo(cl_sampler s, cl_sampler_info p, size_t 
   case CL_SAMPLER_ADDRESSING_MODE: return i.put(s->addressing);
   case CL_SAMPLER_FILTER_MODE: return i.put(s->filter);
   case CL_SAMPLER_PROPERTIES: return i.list(s->properties);
+  case CL_SAMPLER_MIP_FILTER_MODE_KHR: return i.put(s->mip_filter);
+  case CL_SAMPLER_LOD_MIN_KHR: return i.put<cl_float>(s->lod_min);
+  case CL_SAMPLER_LOD_MAX_KHR: return i.put<cl_float>(s->lod_max);
   }
   return CL_INVALID_VALUE;
 }

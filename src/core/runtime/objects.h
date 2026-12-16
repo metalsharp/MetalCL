@@ -177,9 +177,12 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
 };
 
 namespace mcl {
+constexpr cl_uint kPipeMaxPacket = 1024; // bytes
+
 struct Mapping {
   void *ptr;
   size_t origin[3], region[3];
+  size_t level; // of a mipmapped image
   size_t offset, size;
   cl_map_flags flags;
   id<MTLBuffer> staging; // images
@@ -207,6 +210,9 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   bool owns = false;
   void *svm = nullptr;
 
+  // Pipes: a header, then the packets (kernellib/pipe.cl).
+  cl_uint packet_size = 0, packets = 0;
+
   // Images.
   id<MTLTexture> texture;
   cl_image_format format{};
@@ -233,6 +239,8 @@ struct _cl_sampler : mcl::Object<mcl::Magic::Sampler> {
   cl_bool normalized = CL_TRUE;
   cl_addressing_mode addressing = CL_ADDRESS_CLAMP;
   cl_filter_mode filter = CL_FILTER_NEAREST;
+  cl_filter_mode mip_filter = CL_FILTER_NEAREST; // cl_khr_mipmap_image
+  float lod_min = 0, lod_max = MAXFLOAT;
   std::vector<cl_sampler_properties> properties;
   uint32_t bits = 0; // the CLK_* literal
 };

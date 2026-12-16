@@ -64,25 +64,46 @@ MTLPixelFormat pixelFormat(const cl_image_format &f, size_t *pixel) {
 struct Box {
   size_t o[3], r[3];
   bool layered_1d; // a 1D array: "rows" are array layers
+  size_t level = 0; // of a mipmapped image
 };
 
 static bool linear(cl_mem m) { return m->parent && m->buffer; }
+static bool mipmapped(cl_mem m) { return m->desc.num_mip_levels > 1; }
+
+// cl_khr_mipmap_image: the level of a mipmapped image follows the coordinates in the origin,
+// in origin[3] for a 2D array or a 3D image.
+static int levelAxis(cl_mem_object_type t) {
+  switch (t) {
+  case CL_MEM_OBJECT_IMAGE1D: return 1;
+  case CL_MEM_OBJECT_IMAGE1D_ARRAY: case CL_MEM_OBJECT_IMAGE2D: return 2;
+  default: return 3;
+  }
+}
+static size_t atLevel(size_t n, size_t level) { return std::max<size_t>(n >> level, 1); }
 
 static cl_int checkBox(cl_mem m, const size_t *origin, const size_t *region, Box &b) {
   if (!origin || !region) return CL_INVALID_VALUE;
   auto &d = m->desc;
-  size_t ext[3] = {d.image_width, 1, 1};
+  size_t at[3] = {origin[0], origin[1], origin[2]}, lv = 0;
+  if (mipmapped(m)) {
+    int ax = levelAxis(m->type);
+    lv = origin[ax];
+    if (lv >= d.num_mip_levels) return CL_INVALID_VALUE;
+    if (ax < 3) at[ax] = 0;
+  }
+  size_t ext[3] = {atLevel(d.image_width, lv), 1, 1};
   switch (m->type) {
   case CL_MEM_OBJECT_IMAGE1D_ARRAY: ext[1] = d.image_array_size; break;
-  case CL_MEM_OBJECT_IMAGE2D: ext[1] = d.image_height; break;
-  case CL_MEM_OBJECT_IMAGE2D_ARRAY: ext[1] = d.image_height, ext[2] = d.image_array_size; break;
-  case CL_MEM_OBJECT_IMAGE3D: ext[1] = d.image_height, ext[2] = d.image_depth; break;
+  case CL_MEM_OBJECT_IMAGE2D: ext[1] = atLevel(d.image_height, lv); break;
+  case CL_MEM_OBJECT_IMAGE2D_ARRAY: ext[1] = atLevel(d.image_height, lv), ext[2] = d.image_array_size; break;
+  case CL_MEM_OBJECT_IMAGE3D: ext[1] = atLevel(d.image_height, lv), ext[2] = atLevel(d.image_depth, lv); break;
   }
   for (int i = 0; i < 3; i++) {
-    if (!region[i] || origin[i] > ext[i] || region[i] > ext[i] - origin[i]) return CL_INVALID_VALUE;
-    b.o[i] = origin[i], b.r[i] = region[i];
+    if (!region[i] || at[i] > ext[i] || region[i] > ext[i] - at[i]) return CL_INVALID_VALUE;
+    b.o[i] = at[i], b.r[i] = region[i];
   }
   b.layered_1d = m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  b.level = lv;
   return CL_SUCCESS;
 }
 
@@ -115,8 +136,8 @@ static void hostImage(cl_mem m, const Box &b, uint8_t *p, Pitch pitch, bool writ
   pieces(m, b, [&](size_t slice, MTLOrigin o, MTLSize s, size_t row, size_t image) {
     uint8_t *q = p + row * pitch.row + image * pitch.slice;
     MTLRegion reg = {o, s};
-    if (write) [m->texture replaceRegion:reg mipmapLevel:0 slice:slice withBytes:q bytesPerRow:pitch.row bytesPerImage:is3d ? pitch.slice : 0];
-    else [m->texture getBytes:q bytesPerRow:pitch.row bytesPerImage:is3d ? pitch.slice : 0 fromRegion:reg mipmapLevel:0 slice:slice];
+    if (write) [m->texture replaceRegion:reg mipmapLevel:b.level slice:slice withBytes:q bytesPerRow:pitch.row bytesPerImage:is3d ? pitch.slice : 0];
+    else [m->texture getBytes:q bytesPerRow:pitch.row bytesPerImage:is3d ? pitch.slice : 0 fromRegion:reg mipmapLevel:b.level slice:slice];
   });
 }
 
@@ -135,8 +156,8 @@ static void blitImage(Queue &q, cl_mem m, const Box &b, id<MTLBuffer> buf, size_
   bool is3d = m->type == CL_MEM_OBJECT_IMAGE3D;
   pieces(m, b, [&](size_t slice, MTLOrigin o, MTLSize s, size_t row, size_t image) {
     size_t at = off + row * pitch.row + image * pitch.slice, per = is3d ? pitch.slice : pitch.row * s.height;
-    if (write) [e copyFromBuffer:buf sourceOffset:at sourceBytesPerRow:pitch.row sourceBytesPerImage:per sourceSize:s toTexture:m->texture destinationSlice:slice destinationLevel:0 destinationOrigin:o];
-    else [e copyFromTexture:m->texture sourceSlice:slice sourceLevel:0 sourceOrigin:o sourceSize:s toBuffer:buf destinationOffset:at destinationBytesPerRow:pitch.row destinationBytesPerImage:per];
+    if (write) [e copyFromBuffer:buf sourceOffset:at sourceBytesPerRow:pitch.row sourceBytesPerImage:per sourceSize:s toTexture:m->texture destinationSlice:slice destinationLevel:b.level destinationOrigin:o];
+    else [e copyFromTexture:m->texture sourceSlice:slice sourceLevel:b.level sourceOrigin:o sourceSize:s toBuffer:buf destinationOffset:at destinationBytesPerRow:pitch.row destinationBytesPerImage:per];
   });
 }
 
@@ -146,7 +167,15 @@ static cl_int checkDesc(cl_context c, cl_mem_flags flags, const cl_image_desc *d
   if (!d) return CL_INVALID_IMAGE_DESCRIPTOR;
   cl_device_id dev = c->devices[0];
   from = d->mem_object;
-  if (d->num_mip_levels || d->num_samples) return CL_INVALID_IMAGE_DESCRIPTOR;
+  if (d->num_samples) return CL_INVALID_IMAGE_DESCRIPTOR;
+  if (d->num_mip_levels > 1) { // cl_khr_mipmap_image: no more levels than halving the largest side gives
+    size_t side = d->image_width;
+    if (d->image_type == CL_MEM_OBJECT_IMAGE2D || d->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY || d->image_type == CL_MEM_OBJECT_IMAGE3D) side = std::max(side, d->image_height);
+    if (d->image_type == CL_MEM_OBJECT_IMAGE3D) side = std::max(side, d->image_depth);
+    cl_uint most = 1;
+    while (side >> most) most++;
+    if (d->image_type == CL_MEM_OBJECT_IMAGE1D_BUFFER || d->mem_object || d->num_mip_levels > most) return CL_INVALID_IMAGE_DESCRIPTOR;
+  }
   bool ok = false, big = false;
   auto range = [&](size_t v, size_t max) { if (!v) return false; if (v > max) big = true; return true; };
   switch (d->image_type) {
@@ -190,6 +219,8 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   const Format *fmt = findFormat(*f);
   if (!fmt) return fail(CL_IMAGE_FORMAT_NOT_SUPPORTED);
   if (f->image_channel_order == CL_DEPTH && d->image_type != CL_MEM_OBJECT_IMAGE2D && d->image_type != CL_MEM_OBJECT_IMAGE2D_ARRAY) return fail(CL_IMAGE_FORMAT_NOT_SUPPORTED);
+  cl_uint levels = d->num_mip_levels > 1 ? d->num_mip_levels : 1;
+  if (levels > 1 && host) return fail(CL_INVALID_HOST_PTR); // a host pointer has room for one level
 
   size_t row = d->image_width * fmt->size, h = 1, layers = 1;
   if (d->image_type == CL_MEM_OBJECT_IMAGE2D || d->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY || d->image_type == CL_MEM_OBJECT_IMAGE3D) h = d->image_height;
@@ -209,6 +240,10 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   if (props) m->properties = {0};
   m->row_pitch = hr, m->slice_pitch = hs;
   m->size = hs * layers;
+  for (cl_uint l = 1; l < levels; l++) { // the smaller levels
+    bool deep = d->image_type == CL_MEM_OBJECT_IMAGE3D;
+    m->size += atLevel(d->image_width, l) * fmt->size * atLevel(h, l) * (deep ? atLevel(layers, l) : layers);
+  }
   auto bad = [&](cl_int e) { unref(m); return fail(e); };
   id<MTLDevice> dev = c->mtl();
   @autoreleasepool {
@@ -217,6 +252,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
     td.pixelFormat = fmt->mtl;
     td.width = d->image_width, td.height = h;
     td.storageMode = MTLStorageModeShared, td.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+    td.mipmapLevelCount = levels;
     // Copying into part of a GPU-optimized texture sometimes leaves whole tiles undefined when
     // the GPU is busy (docs/decisions/0005-metal-workarounds.md).
     td.allowGPUOptimizedContents = NO;
@@ -265,7 +301,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
     MTLResourceID rid = m->texture.gpuResourceID;
     memcpy(&id.texture, &rid, 8);
     id.width = d->image_width, id.height = h, id.depth = d->image_type == CL_MEM_OBJECT_IMAGE3D ? layers : 1, id.array_size = layers;
-    id.order = f->image_channel_order, id.type = f->image_channel_data_type, id.samples = 1, id.levels = 1;
+    id.order = f->image_channel_order, id.type = f->image_channel_data_type, id.samples = 1, id.levels = levels;
     bool alpha = f->image_channel_order == CL_RGBA || f->image_channel_order == CL_BGRA || f->image_channel_order == CL_sRGBA || f->image_channel_order == CL_sBGRA;
     id.flags = alpha ? 0 : kImageNoAlpha;
     memcpy(m->descriptor.contents, &id, sizeof id);
@@ -330,7 +366,8 @@ API cl_int CL_API_CALL clGetImageInfo(cl_mem m, cl_image_info p, size_t size, vo
   case CL_IMAGE_DEPTH: return i.put<size_t>(m->type == CL_MEM_OBJECT_IMAGE3D ? m->desc.image_depth : 0);
   case CL_IMAGE_ARRAY_SIZE: return i.put<size_t>(array ? m->desc.image_array_size : 0);
   case CL_IMAGE_BUFFER: return i.put<cl_mem>(m->parent && m->parent->type == CL_MEM_OBJECT_BUFFER ? m->parent.get() : nullptr);
-  case CL_IMAGE_NUM_MIP_LEVELS: case CL_IMAGE_NUM_SAMPLES: return i.put<cl_uint>(0);
+  case CL_IMAGE_NUM_MIP_LEVELS: return i.put<cl_uint>(m->desc.num_mip_levels);
+  case CL_IMAGE_NUM_SAMPLES: return i.put<cl_uint>(0);
   }
   return CL_INVALID_VALUE;
 }
@@ -428,7 +465,7 @@ API cl_int CL_API_CALL clEnqueueCopyImage(cl_command_queue q, cl_mem s, cl_mem d
   Box a, b;
   if (cl_int e = checkBox(s, so, r, a)) return e;
   if (cl_int e = checkBox(d, dof, r, b)) return e;
-  if (s == d) {
+  if (s == d && a.level == b.level) {
     bool over = true;
     for (int i = 0; i < 3; i++) over &= so[i] < dof[i] + r[i] && dof[i] < so[i] + r[i];
     if (over) return CL_MEM_COPY_OVERLAP;
@@ -558,6 +595,7 @@ API void *CL_API_CALL clEnqueueMapImage(cl_command_queue q, cl_mem m, cl_bool bl
     Mapping map{};
     map.flags = f;
     for (int i = 0; i < 3; i++) map.origin[i] = b.o[i], map.region[i] = b.r[i];
+    map.level = b.level;
     Event e = newCommand(q, CL_COMMAND_MAP_IMAGE);
     e->mems.push_back(Ref<_cl_mem>(m));
     bool fetch = !(f & CL_MAP_WRITE_INVALIDATE_REGION);
@@ -599,7 +637,7 @@ API void *CL_API_CALL clEnqueueMapImage(cl_command_queue q, cl_mem m, cl_bool bl
 cl_int mcl::unmapImage(cl_command_queue q, cl_mem m, const Mapping &map, cl_uint n, const cl_event *l, cl_event *ev) {
   Event e = newCommand(q, CL_COMMAND_UNMAP_MEM_OBJECT);
   e->mems.push_back(Ref<_cl_mem>(m));
-  Box b{{map.origin[0], map.origin[1], map.origin[2]}, {map.region[0], map.region[1], map.region[2]}, m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY};
+  Box b{{map.origin[0], map.origin[1], map.origin[2]}, {map.region[0], map.region[1], map.region[2]}, m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY, map.level};
   bool store = map.flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION);
   auto *ptr = (uint8_t *)map.ptr;
   if (id<MTLBuffer> s = map.staging) {

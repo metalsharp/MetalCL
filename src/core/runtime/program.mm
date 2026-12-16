@@ -519,7 +519,9 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
       if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
       bool rd = a.access_qualifier == CL_KERNEL_ARG_ACCESS_READ_ONLY, wr = a.access_qualifier == CL_KERNEL_ARG_ACCESS_WRITE_ONLY;
       if ((!rd && m->flags & CL_MEM_READ_ONLY) || (!wr && m->flags & CL_MEM_WRITE_ONLY)) return CL_INVALID_ARG_VALUE;
-    } else if (m && (!valid(m) || m->isImage())) {
+    } else if (a.type_qualifier & CL_KERNEL_ARG_TYPE_PIPE) {
+      if (!valid(m) || m->type != CL_MEM_OBJECT_PIPE) return CL_INVALID_MEM_OBJECT;
+    } else if (m && (!valid(m) || m->type != CL_MEM_OBJECT_BUFFER)) {
       return CL_INVALID_MEM_OBJECT;
     }
     n.mem = ArgMem(m);

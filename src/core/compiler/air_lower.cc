@@ -105,14 +105,17 @@ unsigned pointerSpace(Type *t) { return t->isPointerTy() ? t->getPointerAddressS
 
 // --- OpenCL's opaque types -------------------------------------------------------------
 
-// Clang gives images, samplers and events target extension types, the SPIR-V translator
-// plain pointers. An image is a pointer to its descriptor, a sampler its bits as a pointer.
+// Clang gives images, samplers, events and pipes target extension types, the SPIR-V translator
+// plain pointers. An image is a pointer to its descriptor, a sampler its bits as a pointer, a
+// pipe its buffer (kernellib/pipe.cl), and a pipe's reservation the index of its first packet.
 Type *Lower::plainType(Type *t) {
   auto *e = dyn_cast<TargetExtType>(t);
   if (!e) return t;
   StringRef n = e->getName();
   if (n == "spirv.Image") return PointerType::get(C, kDevice);
   if (n == "spirv.Sampler") return PointerType::get(C, kConstant);
+  if (n == "spirv.Pipe") return PointerType::get(C, kDevice);
+  if (n == "spirv.ReserveId") return Type::getInt64Ty(C);
   return PointerType::get(C, kPrivate);
 }
 
@@ -303,6 +306,7 @@ std::vector<Function *> Lower::worthCalling() {
       if (scc.hasCycle() || f->hasAddressTaken() || f->isVarArg()) no.insert(f);
       for (Argument &a : f->args())
         if (pointerSpace(a.getType()) == kGeneric) no.insert(f);
+      if (pointerSpace(f->getReturnType()) == kGeneric) no.insert(f);
       uint64_t &n = size[f];
       for (Instruction &i : instructions(*f)) {
         n++;
@@ -526,6 +530,14 @@ bool Lower::writeConstant(Constant *c, uint64_t at) {
   const DataLayout &dl = M.getDataLayout();
   Type *t = c->getType();
   if (isa<UndefValue>(c) || c->isNullValue()) return true;
+  // A vector of equal elements can be one ConstantInt or ConstantFP of the vector's type.
+  if ((isa<ConstantInt>(c) || isa<ConstantFP>(c)) && t->isVectorTy()) {
+    auto *v = cast<FixedVectorType>(t);
+    uint64_t step = dl.getTypeAllocSize(v->getElementType());
+    for (unsigned i = 0; i < v->getNumElements(); i++)
+      if (!writeConstant(c->getAggregateElement(i), at + i * step)) return false;
+    return true;
+  }
   if (isa<ConstantInt>(c) || isa<ConstantFP>(c)) {
     APInt v = isa<ConstantInt>(c) ? cast<ConstantInt>(c)->getValue() : cast<ConstantFP>(c)->getValueAPF().bitcastToAPInt();
     memcpy(&P.globals[at], v.getRawData(), dl.getTypeStoreSize(t));
@@ -533,7 +545,13 @@ bool Lower::writeConstant(Constant *c, uint64_t at) {
   }
   if (t->isPointerTy()) {
     APInt off(64, 0);
-    auto *base = dyn_cast<GlobalVariable>(c->stripAndAccumulateConstantOffsets(dl, off, true));
+    Value *v = c->stripAndAccumulateConstantOffsets(dl, off, true);
+    if (isa<ConstantPointerNull>(v)) { // such as a generic null cast to global
+      uint64_t n = off.getZExtValue();
+      memcpy(&P.globals[at], &n, 8);
+      return true;
+    }
+    auto *base = dyn_cast<GlobalVariable>(v);
     if (!base || !globals.count(base)) return fail("unsupported address in a program-scope initializer");
     P.relocations.push_back({at, globals[base] + off.getSExtValue()});
     return true;
@@ -641,6 +659,7 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
     ka.access_qualifier = access == "read_only" ? 0x11A0 : access == "write_only" ? 0x11A1 : access == "read_write" ? 0x11A2 : 0x11A3;
     for (auto [q, bit] : {std::pair{"const", 1}, {"restrict", 2}, {"volatile", 4}, {"pipe", 8}})
       if (StringRef(quals).contains(q)) ka.type_qualifier |= bit;
+    if (ka.type_qualifier & 8) ka.type_qualifier = 8; // a pipe is only that
 
     Type *t = a->getType();
     unsigned as = pointerSpace(t);
@@ -936,6 +955,7 @@ bool Lower::run() {
   bool inlined = inlineAll();
   dropLatchMarks(M);
   if (!inlined || !moveConstants() || !checkCalls()) return false;
+  if (std::string why; !lowerGeneric(M, why)) return fail(why);
 
   for (Function &f : M)
     if (!f.isDeclaration() && f.getCallingConv() == CallingConv::SPIR_KERNEL) kernels.push_back(&f);
