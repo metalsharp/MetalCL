@@ -1,0 +1,13 @@
+# 5. Working around Metal
+
+Faults in Metal that MetalCL avoids, how each was established, and what to check before
+removing the workaround. Seen on an Apple M6 with macOS 27.3.
+
+| Fault | Workaround | Evidence |
+| --- | --- | --- |
+| Copying into part of a shared texture leaves whole tiles undefined, occasionally, while another process uses the GPU. Metal's own hazard tracking does not prevent it. | `allowGPUOptimizedContents = NO` on every image | `tests/gpu/metal/texture_copy_race.m`, which uses Metal alone: 83 of 88,800 copies wrong with the default, none of 88,800 with the workaround |
+| `MTLResidencySet` loses additions made from two threads at once; the GPU then reads zeros, with no error | Every change is made under a lock | CTS `integer_ops`, threaded: failed in every run before, none since |
+| The back end aborts on a bitcast between a boolean vector and an integer (`unable to legalize instruction`) | The compiler expands it (`maskCast`) | CTS `geometrics`, `normalize` |
+| The back end mishandles `unreachable` | Lowered to `ret` | Probe |
+| The back end folds reads of constant aggregates it should not | `externally_initialized` on them | Probe |
+| Constants are aligned to 32 bytes at most | Larger ones whose address is observed go in the program's buffer | CTS `basic`, `kernel_memory_alignment_constant` |

@@ -216,6 +216,9 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
     td.pixelFormat = fmt->mtl;
     td.width = d->image_width, td.height = h;
     td.storageMode = MTLStorageModeShared, td.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+    // Copying into part of a GPU-optimized texture sometimes leaves whole tiles undefined when
+    // the GPU is busy (docs/decisions/0005-metal-workarounds.md).
+    td.allowGPUOptimizedContents = NO;
     // A kernel may be handed any image as write_only, so the flags only exclude formats.
     td.usage = MTLTextureUsageShaderRead | (fmt->write ? MTLTextureUsageShaderWrite : 0);
     td.textureType = MTLTextureType2D;
