@@ -398,6 +398,7 @@ extern const char kDeviceExtensions[], kPlatformExtensions[];
 // memory.mm
 cl_int checkMemFlags(cl_mem_flags &f, const void *host_ptr);
 cl_int fillBuffer(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t size, const void *pattern, size_t ps, const Event &e, cl_uint n, const cl_event *l, cl_event *ev);
+void copyMemory(void *dst, const void *src, size_t size);
 void hostCopy(uint8_t *dst, size_t dr, size_t ds, const uint8_t *src, size_t sr, size_t ss, const size_t region[3]);
 
 // svm.mm

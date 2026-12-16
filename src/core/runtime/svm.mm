@@ -145,7 +145,7 @@ API cl_int CL_API_CALL clEnqueueSVMMemcpy(cl_command_queue q, cl_bool block, voi
     if ((from && size > from->size - (s - (uint8_t *)from->base)) || (to && size > to->size - (d - (uint8_t *)to->base))) return CL_INVALID_VALUE;
     if (!from) e->host_src = src, e->host_size = size;
     if (!to) e->host_dst = dst, e->host_size = size;
-    if (!from || !to || size <= 64 << 10) e->direct = [=] { memcpy(d, s, size); };
+    if (!from || !to || size <= 64 << 10) e->direct = [=] { copyMemory(d, s, size); };
     if (!from && !to) { // no work for the GPU, only a place in the queue
       e->finish = e->direct, e->hold = true;
       return submit(e, n, l, ev, b);
@@ -155,10 +155,10 @@ API cl_int CL_API_CALL clEnqueueSVMMemcpy(cl_command_queue q, cl_bool block, voi
     e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
       id<MTLBuffer> staging = sb && db ? nil : c->staging(size);
       if (!staging && !(sb && db)) return CL_OUT_OF_RESOURCES;
-      if (!sb) memcpy(staging.contents, s, size);
+      if (!sb) copyMemory(staging.contents, s, size);
       [mq.blitEncoder() copyFromBuffer:sb ?: staging sourceOffset:so toBuffer:db ?: staging destinationOffset:dof size:size];
       if (staging) ep->finish = [=] {
-        if (!db) memcpy(d, staging.contents, size);
+        if (!db) copyMemory(d, staging.contents, size);
         c->recycle(staging);
       };
       return CL_SUCCESS;

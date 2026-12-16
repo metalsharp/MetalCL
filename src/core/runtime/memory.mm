@@ -19,8 +19,16 @@ cl_int checkMemFlags(cl_mem_flags &f, const void *host_ptr) {
   return CL_SUCCESS;
 }
 
+// One core cannot use all of the memory's bandwidth.
+void copyMemory(void *dst, const void *src, size_t size) {
+  const size_t piece = 2 << 20;
+  if (size < 4 * piece) { memcpy(dst, src, size); return; }
+  dispatch_apply((size + piece - 1) / piece, DISPATCH_APPLY_AUTO, ^(size_t i) {
+    memcpy((uint8_t *)dst + i * piece, (const uint8_t *)src + i * piece, std::min(piece, size - i * piece));
+  });
+}
 void hostCopy(uint8_t *dst, size_t dr, size_t ds, const uint8_t *src, size_t sr, size_t ss, const size_t r[3]) {
-  if (dr == r[0] && sr == r[0] && ds == dr * r[1] && ss == ds) { memcpy(dst, src, r[0] * r[1] * r[2]); return; }
+  if (dr == r[0] && sr == r[0] && ds == dr * r[1] && ss == ds) { copyMemory(dst, src, r[0] * r[1] * r[2]); return; }
   for (size_t z = 0; z < r[2]; z++)
     for (size_t y = 0; y < r[1]; y++) memcpy(dst + z * ds + y * dr, src + z * ss + y * sr, r[0]);
 }
@@ -48,7 +56,7 @@ static bool allocate(cl_mem m, void *host_ptr) {
   if (!m->buffer) return false;
   m->owns = true;
   m->context->track(m->buffer);
-  if (m->shadow || m->flags & CL_MEM_COPY_HOST_PTR) memcpy(m->contents(), host_ptr, m->size);
+  if (m->shadow || m->flags & CL_MEM_COPY_HOST_PTR) copyMemory(m->contents(), host_ptr, m->size);
   return true;
 }
 
@@ -372,7 +380,7 @@ API void *CL_API_CALL clEnqueueMapBuffer(cl_command_queue q, cl_mem m, cl_bool b
     e->mems.push_back(Ref<_cl_mem>(m));
     if (m->shadow && !(f & CL_MAP_WRITE_INVALIDATE_REGION)) {
       uint8_t *src = m->contents() + off;
-      e->finish = [=] { memcpy(map.ptr, src, size); };
+      e->finish = [=] { copyMemory(map.ptr, src, size); };
       e->hold = true;
     }
     cl_int r = submit(e, n, l, ev, block ? Block::Done : Block::No);
@@ -401,7 +409,7 @@ API cl_int CL_API_CALL clEnqueueUnmapMemObject(cl_command_queue q, cl_mem m, voi
     e->mems.push_back(Ref<_cl_mem>(m));
     if (m->shadow && map.flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION)) {
       uint8_t *dst = m->contents() + map.offset;
-      e->finish = [=] { memcpy(dst, map.ptr, map.size); };
+      e->finish = [=] { copyMemory(dst, map.ptr, map.size); };
       e->hold = true;
     }
     return submit(e, n, l, ev);
