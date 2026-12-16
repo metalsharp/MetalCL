@@ -21,3 +21,6 @@ kernel void vectors(global const uchar16 *a, global float3 *f, global half *h, g
   vstore_half_rtz(f[i].x, i, h);
   l[i] = mad_sat(convert_long2(v.s01), l[i], (long2)(3)) >> (long2)(2, 1);
 }
+// Once inlined, restrict leaves an intrinsic whose argument is metadata.
+void blend(global float *restrict a, const global float *restrict b, int n) { for (int i = 0; i < n; i++) a[i] = a[i] * 0.5f + b[i]; }
+kernel void restricted(global float *restrict a, const global float *restrict b, int n) { blend(a + n, b, n); }

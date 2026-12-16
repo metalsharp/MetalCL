@@ -327,6 +327,35 @@ Value *fpclass(IRBuilder<> &b, Value *x, unsigned mask) {
   return r ? r : Constant::getNullValue(CmpInst::makeCmpResultType(x->getType()));
 }
 
+// The lesser or greater. Unlike C's fmin and fmax, a NaN wins, and -0 is less than 0.
+Value *extreme(IRBuilder<> &b, bool max, Value *x, Value *y) {
+  Type *t = x->getType(), *it = t->getWithNewType(b.getIntNTy(t->getScalarSizeInBits()));
+  Value *xi = b.CreateBitCast(x, it), *yi = b.CreateBitCast(y, it);
+  Value *same = b.CreateBitCast(max ? b.CreateAnd(xi, yi) : b.CreateOr(xi, yi), t);
+  Value *r = b.CreateSelect(max ? b.CreateFCmpOGT(x, y) : b.CreateFCmpOLT(x, y), x, y);
+  r = b.CreateSelect(b.CreateFCmpOEQ(x, y), same, r);
+  return b.CreateSelect(b.CreateFCmpUNO(x, y), b.CreateFAdd(x, y), r);
+}
+
+// Floating point: in order, as the instruction has it unless reordering is allowed.
+Value *reduceFloat(Module &m, IRBuilder<> &b, Intrinsic::ID id, CallInst *c) {
+  bool start = id == Intrinsic::vector_reduce_fadd || id == Intrinsic::vector_reduce_fmul;
+  Value *v = c->getArgOperand(start), *r = start ? c->getArgOperand(0) : nullptr;
+  b.setFastMathFlags(c->getFastMathFlags());
+  for (unsigned i = 0; i < cast<FixedVectorType>(v->getType())->getNumElements(); i++) {
+    Value *e = b.CreateExtractElement(v, i);
+    if (!r) { r = e; continue; }
+    switch (id) {
+    case Intrinsic::vector_reduce_fadd: r = b.CreateFAdd(r, e); break;
+    case Intrinsic::vector_reduce_fmul: r = b.CreateFMul(r, e); break;
+    case Intrinsic::vector_reduce_fmin: r = callAir(m, b, "air.fmin", r->getType(), {r, e}); break;
+    case Intrinsic::vector_reduce_fmax: r = callAir(m, b, "air.fmax", r->getType(), {r, e}); break;
+    default: r = extreme(b, id == Intrinsic::vector_reduce_fmaximum, r, e); break;
+    }
+  }
+  return r;
+}
+
 Value *reduce(IRBuilder<> &b, Intrinsic::ID id, Value *v) {
   Value *r = b.CreateExtractElement(v, (uint64_t)0);
   for (unsigned i = 1; i < cast<FixedVectorType>(v->getType())->getNumElements(); i++) {
@@ -349,6 +378,8 @@ Value *reduce(IRBuilder<> &b, Intrinsic::ID id, Value *v) {
 
 // Saturating, overflow-checked and similar integer arithmetic, as plain code.
 Value *integer(IRBuilder<> &b, Intrinsic::ID id, CallInst *c) {
+  if (!c->arg_size()) return nullptr;
+  if (Type *first = c->getArgOperand(0)->getType()->getScalarType(); !first->isIntegerTy() && !first->isFloatingPointTy()) return nullptr;
   Value *x = c->getArgOperand(0), *y = c->arg_size() > 1 ? c->getArgOperand(1) : nullptr;
   Type *t = x->getType();
   unsigned bits = t->getScalarSizeInBits();
@@ -429,6 +460,9 @@ const std::map<Intrinsic::ID, Math> kMath = {
     {Intrinsic::exp10, {"exp10", true}}, {Intrinsic::log, {"log", true}},     {Intrinsic::log2, {"log2", true}},
     {Intrinsic::log10, {"log10", true}}, {Intrinsic::pow, {"pow", true}},     {Intrinsic::sin, {"sin", true}},
     {Intrinsic::cos, {"cos", true}},     {Intrinsic::tan, {"tan", true}},     {Intrinsic::fabs, {"fabs", true}},
+    {Intrinsic::asin, {"asin", true}},   {Intrinsic::acos, {"acos", true}},   {Intrinsic::atan, {"atan", true}},
+    {Intrinsic::atan2, {"atan2", true}}, {Intrinsic::sinh, {"sinh", true}},   {Intrinsic::cosh, {"cosh", true}},
+    {Intrinsic::tanh, {"tanh", true}},
     {Intrinsic::minnum, {"fmin", true}}, {Intrinsic::maxnum, {"fmax", true}}, {Intrinsic::minimumnum, {"fmin", true}},
     {Intrinsic::maximumnum, {"fmax", true}}};
 const std::map<Intrinsic::ID, const char *> kInt = {
@@ -524,6 +558,22 @@ bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
     case Intrinsic::vector_reduce_and: case Intrinsic::vector_reduce_or: case Intrinsic::vector_reduce_xor: case Intrinsic::vector_reduce_add:
     case Intrinsic::vector_reduce_mul: case Intrinsic::vector_reduce_smax: case Intrinsic::vector_reduce_smin:
     case Intrinsic::vector_reduce_umax: case Intrinsic::vector_reduce_umin: r = reduce(b, id, x); break;
+    case Intrinsic::vector_reduce_fadd: case Intrinsic::vector_reduce_fmul: case Intrinsic::vector_reduce_fmin: case Intrinsic::vector_reduce_fmax:
+    case Intrinsic::vector_reduce_fminimum: case Intrinsic::vector_reduce_fmaximum: r = reduceFloat(m, b, id, c); break;
+    case Intrinsic::minimum: case Intrinsic::maximum: r = extreme(b, id == Intrinsic::maximum, x, c->getArgOperand(1)); break;
+    case Intrinsic::powi: { // only for relaxed maths
+      Value *n = b.CreateSIToFP(c->getArgOperand(1), t->getScalarType());
+      if (auto *v = dyn_cast<FixedVectorType>(t)) n = b.CreateVectorSplat(v->getNumElements(), n);
+      r = callAir(m, b, "air.pow", t, {x, n});
+      break;
+    }
+    case Intrinsic::sincos: {
+      Type *one = x->getType();
+      r = b.CreateInsertValue(PoisonValue::get(t), callAir(m, b, "air.sin", one, {x}), 0);
+      r = b.CreateInsertValue(r, callAir(m, b, "air.cos", one, {x}), 1);
+      break;
+    }
+    case Intrinsic::ptrmask: r = b.CreateIntToPtr(b.CreateAnd(b.CreatePtrToInt(x, c->getArgOperand(1)->getType()), c->getArgOperand(1)), t); break;
     default: break;
     }
     if (!r) r = integer(b, id, c);

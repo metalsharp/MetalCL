@@ -40,7 +40,10 @@ jobs:
         run: |
           for f in tests/host/kernels/*.cl; do
             echo "$f"
-            for arch in arm64 x86_64; do build/$arch/bin/mclc "$f" -cl-std=CL3.0; done
+            for arch in arm64 x86_64; do
+              build/$arch/bin/mclc "$f" -cl-std=CL3.0
+              build/$arch/bin/mclc "$f" -cl-std=CL3.0 -cl-fast-relaxed-math >/dev/null
+            done
           done
 
       - name: Check the libraries

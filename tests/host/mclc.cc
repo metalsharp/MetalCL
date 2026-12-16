@@ -1,4 +1,4 @@
-// Compiles an OpenCL C or SPIR-V file as the runtime would, without a GPU:
+// Compiles an OpenCL C, SPIR-V or LLVM bitcode file as the runtime would, without a GPU:
 //   mclc file.cl [options...]      prints the kernels; METALCL_DUMP=dir writes the IR stages
 #include "compiler.h"
 #include <cstdio>
@@ -17,7 +17,9 @@ int main(int argc, char **argv) {
   }
   auto *c = mcl_compiler_create(mcl::kCompilerAbi);
   bool spirv = src.size() > 4 && (unsigned char)src[0] == 3 && src[3] == 7;
-  mcl::Result r = spirv ? c->compileSpirv(src, opts, {}) : c->compile(src, opts, {});
+  mcl::Result r;
+  if (src.compare(0, 2, "BC") == 0) r.ok = true, r.bitcode = src; // a ".cl" stage of METALCL_DUMP, through llvm-as
+  else r = spirv ? c->compileSpirv(src, opts, {}) : c->compile(src, opts, {});
   fputs(r.log.c_str(), stderr);
   if (!r.ok) return 1;
   r = c->link({r.bitcode}, opts, true);
