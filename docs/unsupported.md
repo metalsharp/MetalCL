@@ -16,7 +16,7 @@ MetalCL implements every feature that OpenCL 3.1 requires. Everything here is op
 ## Differences in required features
 
 - A pipe carries packets from the kernels that write it to the kernels enqueued after them that read it. Kernels that run at the same time cannot use one pipe to talk to each other.
-- Kernels that a kernel enqueues run after it has finished, in the order their events allow, and before its own event completes. The host starts them: Metal's GPU cannot start work. Each enqueue flag allows this order.
+- Kernels that a kernel enqueues run after it has finished, in the order their events allow, and before its own event completes. The host starts them: Metal's GPU cannot start work. Each enqueue flag allows this order. Of the kernels in a context that can enqueue, one runs at a time, with what it enqueues.
 - Generic pointers whose address space the compiler cannot work out are checked when they are used, which is slower than a named address space.
 - `printf` keeps up to 1 MB of output for each kernel that is enqueued. The rest is lost.
 - `double` is computed in software, since Apple's GPUs have no double precision. Arithmetic, `fma`, `sqrt` and conversions are correctly rounded, with subnormals, and the other math functions are within OpenCL's limits. Arithmetic on `double` is about 6 to 12 times slower than on `float`, measured on an M6. Loading, storing and moving doubles costs no more than for `long`.

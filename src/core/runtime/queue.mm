@@ -91,6 +91,7 @@ static void setStatus(cl_event e, cl_int s, Calls &calls) {
     // Let go of what the command needed.
     e->encode = nullptr, e->finish = nullptr, e->direct = nullptr;
     if (e->host_dst) std::erase(g_host_writers, e);
+    if (e->enqueues && e->context->enqueuer == e) e->context->enqueuer = nullptr;
     e->deps.clear(), e->host_deps.clear(), e->mems.clear(), e->keep.clear();
     e->batch = nullptr;
     if (cl_command_queue q = e->queue.get()) { // or the two would keep each other alive
@@ -157,6 +158,9 @@ static bool ready(cl_command_queue q, cl_event e, std::vector<std::pair<id<MTLSh
     if (!d->batch->committed) commit(d->queue.get());
     waits.push_back({d->queue->timeline, d->batch->value});
   }
+  // What kernels enqueue is collected when they have run, from device queues that all of them
+  // share. With two at once, one would take the other's, or half of it.
+  if (e->enqueues && e->context->enqueuer) return false;
   return true;
 }
 
@@ -191,6 +195,7 @@ static bool pump(cl_command_queue q, Calls &calls) {
       continue;
     }
     if (q->profiling()) commit(q);
+    if (e->enqueues) q->context->enqueuer = e.get();
     Batch &b = openBatch(*q);
     for (auto &[ev, v] : waits) {
       q->endEncoding();
