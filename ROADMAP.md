@@ -12,13 +12,15 @@ Written 2026-12-15. Statements marked *(probed)* were tested that day on an Appl
 
 ## Where it stands (2026-12-16)
 
-Days 1 to 9 are done, and Day 10 is down to publishing.
+**[1.0.0 is released](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.0)**: all ten days are done, except notarization.
 
 - **Everything in [What 1.0.0 must contain](#what-100-must-contain) is in**, including coarse-grained SVM for 64-bit programs. Read-write images, planned for 1.2, are in 1.0.0 too.
 - **Conformance:** every test that applies passes on macOS, from OpenCL C (2,651) and from SPIR-V (2,580). In Wine the only failures come from Wine's C library and, in arm64 Wine's 32-bit mode, from FEX's reduced-precision x87. [Results](docs/conformance.md).
 - **Speed:** as fast as Apple's OpenCL or faster in nearly every measurement; LuxMark scores 2 to 5% higher. [Measurements](docs/performance.md).
 - **Programs:** clinfo, clpeak, LuxMark, darktable and hashcat natively; LuxMark and hashcat for Windows in both Wines. Native hashcat deadlocks when a wordlist is small enough to trigger its amplifier ([#1](https://github.com/metalsharp/MetalCL/issues/1)).
-- **Packages:** built and installed from scratch, natively and into a new Wine prefix. Notarization waits for the signing secrets in this repository.
+- **Packages:** the release's three packages were downloaded and tested: natively, linked and through `metalcl-run`, and in a new Wine prefix. They are signed ad hoc: notarization needs the signing secrets in this repository (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`), and the next release made with them is notarized.
+- **Homebrew:** `brew install metalsharp/tap/metalcl`, installed and tested from the release.
+- **MetalSharp-Wine:** [metalsharp/MetalSharp-Wine#310](https://github.com/metalsharp/MetalSharp-Wine/pull/310) carries MetalCL in both builds, with `metalcl-prefix.sh` to make it a prefix's OpenCL. Tested in MetalSharp 1.14.0's Wine.
 
 Found on the way, outside MetalCL: in MetalSharp's arm64 Wine, 32-bit programs sometimes do not exit (FEX's `BTCpuProcessTerm` is empty), and with `FEX_X87REDUCEDPRECISION=0` FEX's x87 remainder gives wrong `fmod` results.
 
