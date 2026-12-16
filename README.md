@@ -8,6 +8,8 @@ OpenCL 3.1 on Metal, for Macs with Apple silicon. It replaces Apple's OpenCL fra
 
 It needs macOS 15 or later, and neither Xcode nor any other tool. Windows programs can be 64-bit or 32-bit.
 
+**Status:** 1.0.0 is in its final tests. The downloads below appear with it.
+
 ## Get it
 
 | You have | Do this |
