@@ -1,12 +1,10 @@
 name: conformance
 
 # The Khronos OpenCL CTS, all suites that apply to macOS, against a release's own Mac package,
-# natively on arm64 and from OpenCL C. It follows each run of the release workflow and goes on
-# only if that run published a release of the commit; a manual run tests any release.
+# natively on arm64 and from OpenCL C. Run by hand: it needs a Mac with a real Apple-silicon GPU.
+# GitHub's macOS runners are virtual machines whose GPU MetalCL cannot use, so there it stops at
+# the GPU check.
 on:
-  workflow_run:
-    workflows: [release]
-    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -14,10 +12,10 @@ on:
         required: false
         default: ""
       runner:
-        description: Where to run. metalcl-release is a self-hosted Mac, with a GPU of its own.
+        description: Where to run. metalcl-release is a self-hosted Mac; macos-26 has no GPU MetalCL can use.
         type: choice
-        options: [macos-26, metalcl-release]
-        default: macos-26
+        options: [metalcl-release, macos-26]
+        default: metalcl-release
 
 permissions:
   contents: read
@@ -29,7 +27,6 @@ concurrency:
 jobs:
   release:
     name: Find the release
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.find.outputs.version }}
@@ -39,28 +36,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           WANTED: ${{ inputs.version }}
-          HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
-          if test "$GITHUB_EVENT_NAME" = workflow_dispatch; then
-            version=${WANTED:-$(gh release view -R "$REPO" --json tagName --jq .tagName)}
-            version=${version#v}
-          else
-            # The release workflow runs for every change to CMakeLists.txt, and publishes only
-            # a version that has no release yet: the tag must name this very commit.
-            version=$(gh api "repos/$REPO/contents/CMakeLists.txt?ref=$HEAD" -H "Accept: application/vnd.github.raw" |
-              sed -n 's/^project(MetalCL VERSION \([0-9.]*\).*/\1/p')
-            tagged=$(gh api "repos/$REPO/commits/v$version" --jq .sha 2>/dev/null || true)
-            if test "$tagged" != "$HEAD"; then
-              echo "No release of $HEAD: nothing to test."
-              version=
-            fi
-          fi
+          version=${WANTED:-$(gh release view -R "$REPO" --json tagName --jq .tagName)}
+          version=${version#v}
+          gh release view "v$version" -R "$REPO" > /dev/null
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
 
   cts:
     name: CTS, MetalCL ${{ needs.release.outputs.version }}
     needs: release
-    if: needs.release.outputs.version != ''
     runs-on: ${{ inputs.runner == 'metalcl-release' && fromJSON('["self-hosted", "macOS", "ARM64", "metalcl-release"]') || 'macos-26' }}
     # GitHub's runners stop a job at 6 hours. The whole CTS takes about half an hour on an M6,
     # many times that on a smaller GPU, most of it in math_brute_force and conversions.
@@ -146,9 +130,8 @@ jobs:
             --lib-dir "$B/icd" --driver "$DRIVER" --out results --jobs 2 --timeout 18000 --env METALCL_CACHE=0 | tee results.log
 
       - name: Summary
-        if: always()
+        if: ${{ !cancelled() && hashFiles('results/summary.json') != '' }}
         run: |
-          test -f results/summary.json || exit 1
           python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           suites = json.load(open("results/summary.json"))["suites"]

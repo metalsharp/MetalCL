@@ -27,9 +27,9 @@ tests/cts/run.py --cts BUILD/test_conformance --lib-dir ICD_LOADER_DIR \
 
 The program writes `summary.json` with the result of every subtest, and one log per suite.
 
-### After each release
+### A release, in CI
 
-The [conformance workflow](../.github/workflows/conformance.yml) runs every suite that applies to macOS against the release's own Mac package, natively on arm64 and from OpenCL C. It follows the release workflow, and a manual run can test any release, on GitHub's macOS runner or on the self-hosted Mac. It first checks that MetalCL finds a GPU it can use, which a virtual machine's may not be. The job's summary lists the totals and every failure, and the results are kept as an artifact.
+The [conformance workflow](../.github/workflows/conformance.yml) runs every suite that applies to macOS against a release's own Mac package, natively on arm64 and from OpenCL C. It runs only when started by hand, and needs a self-hosted Mac: GitHub's macOS runners are virtual machines whose GPU MetalCL cannot use, and there it stops at its first check, that MetalCL finds a GPU. The job's summary lists the totals and every failure, and the results are kept as an artifact.
 
 ### In Wine
 
