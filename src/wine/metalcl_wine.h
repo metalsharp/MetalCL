@@ -30,6 +30,12 @@ struct wait_callback_params
     char text[1024];
 };
 
+/* A call returns STATUS_MORE_ENTRIES when kernels have printed something to take. */
+struct take_output_params
+{
+    UINT64 buffer, size;
+};
+
 #include "params.gen.h"
 
 #endif

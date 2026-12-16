@@ -24,6 +24,9 @@
 
 NTSTATUS mcl_unix_init( void *args );
 NTSTATUS mcl_unix_wait_callback( void *args );
+NTSTATUS mcl_unix_take_output( void *args );
+NTSTATUS mcl_status(void); /* what every call returns */
+extern __thread const char *mcl_build_options;
 void *mcl_callback_record( UINT64 function, UINT64 data );
 void mcl_context_error_callback( const char *text, const void *info, size_t size, void *record );
 void mcl_program_callback( cl_program program, void *record );

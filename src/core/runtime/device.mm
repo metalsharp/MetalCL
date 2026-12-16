@@ -67,6 +67,10 @@ cl_platform_id platform() {
         d->default_device = m.registryID == first.registryID;
         d->max_alloc = m.maxBufferLength;
         d->global_mem = m.recommendedMaxWorkingSetSize;
+        if (g_client.alloc) { // all of it must fit in the program's address space
+          d->max_alloc = std::min<cl_ulong>(d->max_alloc, 512 << 20);
+          d->global_mem = std::min<cl_ulong>(d->global_mem, 2048ull << 20);
+        }
         d->local_mem = m.maxThreadgroupMemoryLength;
         d->max_wg = std::min<size_t>(m.maxThreadsPerThreadgroup.width, 1024);
         // Measured on this family: every float operation keeps denormals. Earlier ones are not
@@ -303,9 +307,14 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
       SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT};
+  auto strings = [&](const char *const *list, size_t n) {
+    std::vector<const char *> v;
+    for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));
+    return i.list(v);
+  };
   switch (q) {
-  case CL_DEVICE_SPIRV_EXTENDED_INSTRUCTION_SETS_KHR: return i.bytes(sets, sizeof sets);
-  case CL_DEVICE_SPIRV_EXTENSIONS_KHR: return i.bytes(exts, sizeof exts);
+  case CL_DEVICE_SPIRV_EXTENDED_INSTRUCTION_SETS_KHR: return strings(sets, std::size(sets));
+  case CL_DEVICE_SPIRV_EXTENSIONS_KHR: return strings(exts, std::size(exts));
   case CL_DEVICE_SPIRV_CAPABILITIES_KHR: return i.bytes(caps, sizeof caps);
   }
   return CL_INVALID_VALUE;

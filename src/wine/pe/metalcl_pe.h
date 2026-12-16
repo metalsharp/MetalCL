@@ -2,6 +2,9 @@
 #define METALCL_PE_H
 #include <windows.h>
 #include <winternl.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
 #define CL_TARGET_OPENCL_VERSION 310
 #define CL_USE_DEPRECATED_OPENCL_1_0_APIS
 #define CL_USE_DEPRECATED_OPENCL_1_1_APIS
@@ -14,9 +17,16 @@
 #include <CL/cl_gl.h>
 #include <CL/cl_icd.h>
 #include "../metalcl_wine.h"
+#ifndef STATUS_SUCCESS
+#define STATUS_SUCCESS ((NTSTATUS)0)
+#endif
+#ifndef STATUS_MORE_ENTRIES
+#define STATUS_MORE_ENTRIES ((NTSTATUS)0x00000105)
+#endif
 
 NTSTATUS mcl_call( unsigned int code, void *params );
 void mcl_start_callbacks(void);
+char *mcl_host_options( const char *options );
 UINT64 mcl_svm_free_record( void (CL_CALLBACK *function)( cl_command_queue, cl_uint, void *[], void * ), void *data,
                             cl_uint count, void **pointers );
 

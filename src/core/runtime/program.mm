@@ -137,7 +137,7 @@ static cl_int settle(cl_program p, cl_int code, cl_build_status s) {
 }
 
 // What the compiler needs to know about the device.
-static std::string targetOptions(cl_program p) { return p->options + (p->context->devices[0]->denormals ? " -mcl-denormals" : ""); }
+static std::string targetOptions(cl_program p) { return p->host_options + (p->context->devices[0]->denormals ? " -mcl-denormals" : ""); }
 
 static cl_int buildNow(cl_program p) {
   if (p->from_binary && p->binary_type == CL_PROGRAM_BINARY_TYPE_EXECUTABLE) return settle(p, CL_SUCCESS, CL_BUILD_SUCCESS);
@@ -147,12 +147,12 @@ static cl_int buildNow(cl_program p) {
   for (auto &[k, v] : p->spec_constants) spec += std::to_string(k) + "=" + std::to_string(v) + ";";
   // A program that includes files depends on more than its own text.
   bool cacheable = p->source.find("#include") == std::string::npos;
-  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, targetOptions(p), spec});
+  std::string key = hashKey({compiler()->version(), p->source, p->il, p->bitcode, p->options, spec, p->context->devices[0]->denormals ? "d" : ""});
   if (!cacheable || !cacheLoad(key, r)) {
     onBigStack([&] {
       std::string bc = p->bitcode, log;
       if (!p->from_binary) {
-        r = compileModule(p, p->options, {});
+        r = compileModule(p, p->host_options, {});
         if (!r.ok) return;
         bc = r.bitcode, log = r.log;
       }
@@ -264,7 +264,7 @@ API cl_program CL_API_CALL clCreateProgramWithBuiltInKernels(cl_context c, cl_ui
 
 API cl_int CL_API_CALL clBuildProgram(cl_program p, cl_uint n, const cl_device_id *d, const char *opts, Notify fn, void *data) {
   if (cl_int e = checkBuild(p, n, d, fn, data)) return e;
-  p->options = opts ? opts : "";
+  p->setOptions(opts);
   return start(p, fn, data, [p] { return buildNow(p); });
 }
 
@@ -277,11 +277,11 @@ API cl_int CL_API_CALL clCompileProgram(cl_program p, cl_uint n, const cl_device
     if (!valid(heads[i])) return CL_INVALID_PROGRAM;
     h.push_back({names[i], heads[i]->source});
   }
-  p->options = opts ? opts : "";
+  p->setOptions(opts);
   return start(p, fn, data, [p, h] {
     if (!compiler()) return settle(p, CL_COMPILER_NOT_AVAILABLE, CL_BUILD_ERROR);
     Result r;
-    onBigStack([&] { r = compileModule(p, p->options, h); });
+    onBigStack([&] { r = compileModule(p, p->host_options, h); });
     p->log = r.log;
     if (r.bad_options) return settle(p, CL_INVALID_COMPILER_OPTIONS, CL_BUILD_ERROR);
     if (!r.ok) return settle(p, CL_COMPILE_PROGRAM_FAILURE, CL_BUILD_ERROR);
@@ -305,7 +305,7 @@ API cl_program CL_API_CALL clLinkProgram(cl_context c, cl_uint n, const cl_devic
     mods.push_back(in[i]->bitcode);
   }
   auto *p = newProgram(c);
-  p->options = opts ? opts : "";
+  p->setOptions(opts);
   bool library = p->options.find("-create-library") != std::string::npos;
   auto work = [p, mods, library] {
     if (!compiler()) return settle(p, CL_LINKER_NOT_AVAILABLE, CL_BUILD_ERROR);

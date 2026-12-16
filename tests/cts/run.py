@@ -3,6 +3,7 @@
 
   run.py --cts BUILD/test_conformance --driver libmetalcl.dylib --out results/ [suite ...]
   run.py --cts ... --lib-dir DIR          # a directory holding a libOpenCL.1.dylib, without the ICD loader
+  run.py --cts WINDOWS_BUILD/test_conformance --wine WINE_BIN --out results/   # with WINEPREFIX, WINEDLLPATH set
   run.py --compare old.json new.json      # what changed between two runs
 
 A suite is a line of opencl_conformance_tests_full.csv, named by its binary (basic, api,
@@ -16,6 +17,9 @@ import argparse, concurrent.futures, csv, json, os, re, signal, subprocess, sys,
 SKIP = {"d3d10", "d3d11", "vulkan", "gl", "gles", "spir"}
 
 
+WINE = []  # the command that runs a Windows build of the tests
+
+
 def suites(cts, source):
     rows, seen = [], {}
     with open(source) as f:
@@ -23,7 +27,7 @@ def suites(cts, source):
             if row[0].startswith("CL_DEVICE_TYPE"):
                 continue  # CPU devices only
             cmd = row[1].split()
-            binary = os.path.join(cts, cmd[0])
+            binary = os.path.join(cts, cmd[0]) + (".exe" if WINE else "")
             name = os.path.dirname(cmd[0])
             if name.split("/")[0] in SKIP or not os.path.exists(binary):
                 continue
@@ -34,7 +38,7 @@ def suites(cts, source):
 
 def subtests(binary, env):
     try:
-        out = subprocess.run([binary, "--help"], env=env, capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run([*WINE, binary, "--help"], env=env, capture_output=True, text=True, timeout=60).stdout
     except subprocess.TimeoutExpired:
         return []
     m = re.search(r"Test names:\n((?:\s+\S+\n)+)", out)
@@ -47,10 +51,10 @@ def run(job, env, out, limit):
     js, log = os.path.join(out, stem + ".json"), os.path.join(out, stem + ".log")
     if os.path.exists(js):
         os.remove(js)
-    e = dict(env, CL_CONFORMANCE_RESULTS_FILENAME=js)
+    e = dict(env, CL_CONFORMANCE_RESULTS_FILENAME=("Z:" + js.replace("/", "\\")) if WINE else js)
     t = time.time()
     with open(log, "w") as f:
-        p = subprocess.Popen([binary, *args], env=e, stdout=f, stderr=subprocess.STDOUT,
+        p = subprocess.Popen([*WINE, binary, *args], env=e, stdout=f, stderr=subprocess.STDOUT,
                              cwd=os.path.dirname(binary), start_new_session=True)
         try:
             code = p.wait(limit)
@@ -100,12 +104,15 @@ def main():
     p.add_argument("--jobs", type=int, default=1), p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--env", action="append", default=[], help="NAME=VALUE for the tests")
     p.add_argument("--extra", default="", help="arguments added to every test, such as '--compilation-mode spir-v'")
+    p.add_argument("--wine", help="a Wine to run a Windows build of the tests")
     p.add_argument("--compare", nargs=2)
     p.add_argument("suites", nargs="*")
     a = p.parse_args()
     if a.compare:
         sys.exit(compare(*a.compare))
     cts = os.path.abspath(a.cts)
+    if a.wine:
+        WINE.append(a.wine)
     source = a.list
     if not source:
         cache = open(os.path.join(cts, "..", "CMakeCache.txt")).read()

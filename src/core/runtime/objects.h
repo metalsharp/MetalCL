@@ -38,6 +38,7 @@ extern mcl_client g_client;
 void *allocObject(size_t size);
 void freeObject(void *p, size_t size);
 id<MTLBuffer> visibleBuffer(id<MTLDevice> d, size_t size); // memory the program can be given a pointer to
+const char *visibleString(const char *s);                  // a constant
 
 extern std::mutex g_lock;
 extern std::condition_variable g_changed; // an event completed
@@ -242,6 +243,12 @@ struct _cl_program : mcl::Object<mcl::Magic::Program> {
   std::atomic<cl_build_status> status{CL_BUILD_NONE};
   cl_program_binary_type binary_type = CL_PROGRAM_BINARY_TYPE_NONE;
   std::string options, log, bitcode;
+  std::string host_options; // `options`, with paths as the compiler needs them
+  void setOptions(const char *o) {
+    options = o ? o : "";
+    const char *h = mcl::g_client.build_options ? mcl::g_client.build_options() : nullptr;
+    host_options = h ? h : options;
+  }
   std::map<uint32_t, uint64_t> spec_constants;
   std::shared_ptr<mcl::Executable> exe;
   std::atomic<int> kernels{0}; // attached; a program with kernels cannot be rebuilt

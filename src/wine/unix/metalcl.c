@@ -84,7 +84,61 @@ NTSTATUS mcl_unix_wait_callback( void *args )
     pthread_mutex_unlock( &lock );
     *(struct wait_callback_params *)args = message->params;
     free( message );
+    return mcl_status();
+}
+
+/* ------------------------------------------------ output and build options */
+
+/* What kernels print goes to the program's standard output, which only its side can write to:
+ * it collects the text after the call that finds some. */
+static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *output;
+static size_t output_size, output_room;
+
+static void print( const char *text, size_t size )
+{
+    pthread_mutex_lock( &output_lock );
+    if (output_room - output_size < size)
+    {
+        size_t room = (output_size + size) * 2;
+        char *bigger = realloc( output, room );
+        if (!bigger)
+        {
+            pthread_mutex_unlock( &output_lock );
+            return;
+        }
+        output = bigger;
+        output_room = room;
+    }
+    memcpy( output + output_size, text, size );
+    __atomic_store_n( &output_size, output_size + size, __ATOMIC_RELEASE );
+    pthread_mutex_unlock( &output_lock );
+}
+
+NTSTATUS mcl_status(void)
+{
+    return __atomic_load_n( &output_size, __ATOMIC_ACQUIRE ) ? STATUS_MORE_ENTRIES : STATUS_SUCCESS;
+}
+
+NTSTATUS mcl_unix_take_output( void *args )
+{
+    struct take_output_params *params = args;
+    size_t size;
+
+    pthread_mutex_lock( &output_lock );
+    size = output_size < params->size ? output_size : params->size;
+    if (size) memcpy( (void *)(uintptr_t)params->buffer, output, size );
+    memmove( output, output + size, output_size - size );
+    output_size -= size;
+    params->size = size;
+    pthread_mutex_unlock( &output_lock );
     return STATUS_SUCCESS;
+}
+
+__thread const char *mcl_build_options;
+static const char *build_options(void)
+{
+    return mcl_build_options;
 }
 
 /* ------------------------------------------------------- memory below 4 GB */
@@ -205,7 +259,7 @@ static void low_free( void *memory, size_t size )
 NTSTATUS mcl_unix_init( void *args )
 {
     const struct init_params *params = args;
-    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL };
+    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL, print, build_options };
 
     if (params->pointer_size != sizeof(void *))
     {

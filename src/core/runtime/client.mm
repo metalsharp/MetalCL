@@ -4,7 +4,7 @@
 
 namespace mcl {
 
-mcl_client g_client = {sizeof(mcl_client), nullptr, sizeof(void *), nullptr, nullptr};
+mcl_client g_client = {sizeof(mcl_client), nullptr, sizeof(void *)};
 
 // Objects of 32-bit programs come from chunks that are never given back: objects are freed
 // on Metal's threads too, and the same few sizes recur.
@@ -45,6 +45,16 @@ id<MTLBuffer> visibleBuffer(id<MTLDevice> d, size_t size) {
   id<MTLBuffer> b = [d newBufferWithBytesNoCopy:p length:size options:o deallocator:^(void *q, NSUInteger n) { g_client.free(q, n); }];
   if (!b) g_client.free(p, size);
   return b;
+}
+
+const char *visibleString(const char *s) {
+  if (!g_client.alloc) return s;
+  static std::mutex lock;
+  static std::map<std::string, char *> copies;
+  std::lock_guard l(lock);
+  char *&c = copies[s];
+  if (!c) strcpy(c = (char *)allocObject(strlen(s) + 1), s);
+  return c;
 }
 
 } // namespace mcl

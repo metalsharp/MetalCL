@@ -1,0 +1,89 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9b5ef4b..5ca6f4e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -204,7 +204,9 @@ if( WIN32 AND "${CMAKE_CXX_COMPILER_ID}" MATCHES "Intel" )
+ endif()
+ 
+ # To handle addresses larger than 2 gigabytes for 32bit targets
+-if(WIN32 AND ${CLConform_TARGET_ARCH} STREQUAL "x86")
++if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4)
++    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--large-address-aware")
++elseif(WIN32 AND ${CLConform_TARGET_ARCH} STREQUAL "x86")
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /LARGEADDRESSAWARE")
+ endif()
+ 
+diff --git a/test_common/harness/ThreadPool.cpp b/test_common/harness/ThreadPool.cpp
+index 09e0399..625bc94 100644
+--- a/test_common/harness/ThreadPool.cpp
++++ b/test_common/harness/ThreadPool.cpp
+@@ -70,7 +70,7 @@ static std::vector<pthread_t> pthreads;
+ // modified by the worker functions.
+ cl_int ThreadPool_AtomicAdd(volatile cl_int *a, cl_int b)
+ {
+-#if defined(__MINGW32__)
++#if defined(__MINGW32__) && !defined(__clang__)
+     // No atomics on Mingw32
+     EnterCriticalSection(&gAtomicLock);
+     cl_int old = *a;
+diff --git a/test_common/harness/genericThread.cpp b/test_common/harness/genericThread.cpp
+index f50ee6e..1143d45 100644
+--- a/test_common/harness/genericThread.cpp
++++ b/test_common/harness/genericThread.cpp
+@@ -21,6 +21,18 @@
+ #include <pthread.h>
+ #endif
+ 
++#if defined(_WIN32)
++struct threadAccess : genericThread
++{
++    using genericThread::IRun;
++};
++static DWORD WINAPI reflect(LPVOID data)
++{
++    static_cast<threadAccess *>((genericThread *)data)->IRun();
++    return 0;
++}
++#endif
++
+ void *genericThread::IStaticReflector(void *data)
+ {
+     genericThread *t = (genericThread *)data;
+@@ -30,8 +42,7 @@ void *genericThread::IStaticReflector(void *data)
+ bool genericThread::Start(void)
+ {
+ #if defined(_WIN32)
+-    mHandle = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)IStaticReflector,
+-                           this, 0, NULL);
++    mHandle = CreateThread(NULL, 0, reflect, this, 0, NULL);
+     return (mHandle != NULL);
+ #else // !_WIN32
+     int error = pthread_create((pthread_t *)&mHandle, NULL, IStaticReflector,
+diff --git a/test_common/harness/typeWrappers.cpp b/test_common/harness/typeWrappers.cpp
+index ed7d3ce..c19e40e 100644
+--- a/test_common/harness/typeWrappers.cpp
++++ b/test_common/harness/typeWrappers.cpp
+@@ -23,8 +23,9 @@
+     (((size_t)(_size) + (size_t)(_align)-1) & -((size_t)(_align)))
+ 
+ #if defined(__APPLE__)
+-#define kPageSize 4096
++#define kPageSize (getpagesize())
+ #include <sys/mman.h>
++#include <unistd.h>
+ #include <stdlib.h>
+ #elif defined(__linux__)
+ #include <unistd.h>
+diff --git a/test_conformance/api/test_retain.cpp b/test_conformance/api/test_retain.cpp
+index 4cedef7..a63d978 100644
+--- a/test_conformance/api/test_retain.cpp
++++ b/test_conformance/api/test_retain.cpp
+@@ -240,7 +240,7 @@ REGISTER_TEST(retain_mem_object_set_kernel_arg)
+     cl_kernel kernel;
+     static volatile uint32_t sValue;
+     sValue = 0;
+-    auto callback = []( cl_mem, void * ) {
++    auto callback = []( cl_mem, void * ) CL_CALLBACK {
+       ++sValue;
+     };
+     const char *testProgram[] = { "__kernel void sample_test(__global int *data){}" };

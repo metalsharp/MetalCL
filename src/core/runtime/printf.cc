@@ -1,4 +1,5 @@
 // Prints what kernels wrote with printf.
+#include "../../../include/metalcl/client.h"
 #include "../compiler/compiler.h"
 #include <algorithm>
 #include <cmath>
@@ -6,6 +7,7 @@
 #include <cstring>
 
 namespace mcl {
+extern mcl_client g_client;
 
 static float halfToFloat(uint16_t h) {
   __fp16 f;
@@ -88,6 +90,8 @@ void printResults(const Program &p, const uint32_t *w, uint32_t count) {
     if (id < p.printf_formats.size()) format(out, p, p.printf_formats[id], w + i + 2, w + i + n);
     i += n;
   }
+  if (out.empty()) return;
+  if (g_client.print) return g_client.print(out.data(), out.size());
   fwrite(out.data(), 1, out.size(), stdout);
   fflush(stdout);
 }

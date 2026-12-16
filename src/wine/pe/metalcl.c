@@ -8,9 +8,150 @@ static HINSTANCE module;
 static unixlib_handle_t unixlib;
 static NTSTATUS (WINAPI *unix_call_dispatcher)( unixlib_handle_t, unsigned int, void * );
 
+static void write_output(void)
+{
+    char buffer[4096];
+    struct take_output_params params;
+    DWORD written;
+
+    do
+    {
+        params.buffer = (ULONG_PTR)buffer;
+        params.size = sizeof(buffer);
+        if (unix_call_dispatcher( unixlib, call_take_output, &params )) return;
+        if (params.size) WriteFile( GetStdHandle( STD_OUTPUT_HANDLE ), buffer, params.size, &written, NULL );
+    } while (params.size == sizeof(buffer));
+}
+
 NTSTATUS mcl_call( unsigned int code, void *params )
 {
-    return unix_call_dispatcher( unixlib, code, params );
+    NTSTATUS status = unix_call_dispatcher( unixlib, code, params );
+
+    if (status != STATUS_MORE_ENTRIES) return status;
+    write_output();
+    return STATUS_SUCCESS;
+}
+
+/* ---------------------------------------------------------- build options */
+
+/* The macOS name of a file or directory of the program's, to be freed. */
+static char *unix_path( const char *path, size_t length )
+{
+    static char *(CDECL *get_unix_file_name)( const WCHAR * );
+    char *result = NULL, *name;
+    WCHAR *wide, full[MAX_PATH * 4];
+    int count;
+
+    if (!get_unix_file_name &&
+        !(get_unix_file_name = (void *)GetProcAddress( GetModuleHandleW( L"kernel32.dll" ), "wine_get_unix_file_name" )))
+        return NULL;
+    count = MultiByteToWideChar( CP_ACP, 0, path, length, NULL, 0 );
+    if (!(wide = malloc( (count + 1) * sizeof(WCHAR) ))) return NULL;
+    MultiByteToWideChar( CP_ACP, 0, path, length, wide, count );
+    wide[count] = 0;
+    if (GetFullPathNameW( wide, ARRAYSIZE(full), full, NULL ) && (name = get_unix_file_name( full )))
+    {
+        result = _strdup( name );
+        HeapFree( GetProcessHeap(), 0, name );
+    }
+    free( wide );
+    return result;
+}
+
+struct text
+{
+    char *data;
+    size_t used, room;
+};
+
+static void append( struct text *text, const char *data, size_t size )
+{
+    if (text->room - text->used <= size)
+    {
+        size_t room = (text->used + size + 1) * 2;
+        char *bigger = realloc( text->data, room );
+        if (!bigger) return;
+        text->data = bigger;
+        text->room = room;
+    }
+    memcpy( text->data + text->used, data, size );
+    text->data[text->used += size] = 0;
+}
+
+static void append_include( struct text *text, const char *path, size_t length )
+{
+    char *name = unix_path( path, length ), *c;
+
+    append( text, " -I\"", 4 );
+    for (c = name; c && *c; c++)
+    {
+        if (*c == '"' || *c == '\\') append( text, "\\", 1 );
+        append( text, c, 1 );
+    }
+    if (!name) append( text, path, length );
+    append( text, "\"", 1 );
+    free( name );
+}
+
+/* Where the drives are, for #include directives with whole paths. */
+static void append_drives( struct text *text )
+{
+    DWORD drives = GetLogicalDrives();
+    char root[] = "a:\\", option[] = " \"-mcl-drive=a=";
+
+    for (; drives; drives >>= 1, root[0]++)
+    {
+        char *name;
+        if (!(drives & 1) || !(name = unix_path( root, 3 ))) continue;
+        option[13] = root[0];
+        append( text, option, 15 );
+        append( text, name, strlen( name ) );
+        append( text, "\"", 1 );
+        free( name );
+    }
+}
+
+/* The options with the paths after -I translated, and the current directory, which is where
+ * files included by relative name are, added. */
+char *mcl_host_options( const char *options )
+{
+    struct text text = { 0 };
+    const char *p = options ? options : "";
+
+    while (*p)
+    {
+        const char *start = p, *path;
+        BOOL quoted = FALSE;
+
+        if (isspace( (unsigned char)*p ))
+        {
+            append( &text, p++, 1 );
+            continue;
+        }
+        if (p[0] == '-' && p[1] == 'I')
+        {
+            for (p += 2; isspace( (unsigned char)*p ); p++) ;
+            if (*p == '"')
+            {
+                for (path = ++p; *p && *p != '"'; p++) ;
+                append_include( &text, path, p - path );
+                if (*p) p++;
+            }
+            else
+            {
+                for (path = p; *p && !isspace( (unsigned char)*p ); p++) ;
+                if (p == path) append( &text, start, p - start ); /* an error, for the compiler to report */
+                else append_include( &text, path, p - path );
+            }
+            continue;
+        }
+        for (; *p && (quoted || !isspace( (unsigned char)*p )); p++)
+            if (*p == '"') quoted = !quoted;
+        append( &text, start, p - start );
+    }
+    append_include( &text, ".", 1 );
+    append_drives( &text );
+    return text.data;
 }
 
 static BOOL init_unix_calls(void)
@@ -27,6 +168,7 @@ static BOOL init_unix_calls(void)
 
 BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
 {
+    if (reason == DLL_PROCESS_DETACH && unix_call_dispatcher) write_output();
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     module = instance;
     DisableThreadLibraryCalls( instance );

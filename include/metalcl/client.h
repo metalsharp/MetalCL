@@ -14,6 +14,11 @@ struct mcl_client {
      * on threads that called into the library; free on any thread. */
     void *(*alloc)( size_t size );
     void (*free)( void *memory, size_t size );
+    /* The rest may be NULL. Takes what kernels print, on any thread; stdout otherwise. */
+    void (*print)( const char *text, size_t size );
+    /* For the build call this thread is making: its options with paths as macOS has them,
+     * or NULL to use them as they are. */
+    const char *(*build_options)( void );
 };
 
 /* Before any other call. Returns 0, or -1 if the library does not know the struct's size. */

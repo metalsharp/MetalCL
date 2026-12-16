@@ -36,6 +36,31 @@ static const char kFeatures[] =
     "+__opencl_c_ext_fp32_global_atomic_min_max,+__opencl_c_ext_fp32_local_atomic_add,"
     "+__opencl_c_ext_fp32_local_atomic_min_max";
 
+namespace {
+// A Windows program's files: backslashes, and drives as Wine has them. The front end sees
+// "C:\\dir\\a.h" as a relative name, so the drive can come after a directory of ours.
+struct WindowsPaths : llvm::vfs::ProxyFileSystem {
+  std::vector<std::string> drives;
+  WindowsPaths(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> fs, std::vector<std::string> d)
+      : ProxyFileSystem(std::move(fs)), drives(std::move(d)) {}
+  std::string map(const llvm::Twine &path) {
+    std::string p = path.str();
+    std::replace(p.begin(), p.end(), '\\', '/');
+    for (size_t i = p.size(); i-- > 1;) {
+      if (p[i] != ':' || !isalpha((unsigned char)p[i - 1]) || (i > 1 && p[i - 2] != '/')) continue;
+      for (auto &d : drives)
+        if (tolower(d[0]) == tolower(p[i - 1])) return d.substr(2) + "/" + p.substr(i + 1);
+    }
+    return p;
+  }
+  llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine &p) override { return ProxyFileSystem::status(map(p)); }
+  bool exists(const llvm::Twine &p) override { return ProxyFileSystem::exists(map(p)); }
+  llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine &p) override {
+    return ProxyFileSystem::openFileForRead(map(p));
+  }
+};
+} // namespace
+
 std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::string &source, const BuildOptions &opt,
                                             const std::vector<std::pair<std::string, std::string>> &headers,
                                             std::string &log) {
@@ -73,7 +98,9 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
   mem->addFile("/__mcl/include/opencl-c-base.h", 0,
                llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(mcl_opencl_c_base_h, mcl_opencl_c_base_h_size), "", false));
   for (auto &h : headers) mem->addFile("/__mcl/user/" + h.first, 0, llvm::MemoryBuffer::getMemBufferCopy(h.second));
-  auto vfs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(llvm::vfs::getRealFileSystem());
+  auto real = llvm::vfs::getRealFileSystem();
+  if (!opt.drives.empty()) real = llvm::makeIntrusiveRefCnt<WindowsPaths>(real, opt.drives);
+  auto vfs = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(real);
   vfs->pushOverlay(mem);
 
   auto inv = std::make_shared<clang::CompilerInvocation>();
@@ -86,6 +113,7 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
   clang::CompilerInstance ci(inv);
   ci.setVirtualFileSystem(vfs);
   ci.setDiagnostics(diags);
+  ci.setVerboseOutputStream(llvm::nulls()); // "1 warning generated."
   ci.createFileManager();
   clang::EmitLLVMOnlyAction action(&ctx);
   if (!ci.ExecuteAction(action) || diags->hasErrorOccurred()) return nullptr;

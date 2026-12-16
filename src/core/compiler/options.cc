@@ -50,6 +50,8 @@ bool BuildOptions::parse(const std::string &options, bool link, std::string &log
       if (!known.contains(cl_std)) return log += "error: unsupported OpenCL C version in '" + o + "'\n", false;
     } else if (o == "-mcl-denormals") { // from the runtime
       denormals = true;
+    } else if (o.rfind("-mcl-drive=", 0) == 0) { // from the Wine module
+      drives.push_back(o.substr(11));
     } else if (o == "-cl-opt-disable") {
       opt_disable = true;
     } else if (o == "-w") {
