@@ -245,7 +245,7 @@ bool Lower::checkCalls() {
   for (Function &f : M) {
     if (!f.isDeclaration() || f.use_empty() || f.isIntrinsic()) continue;
     StringRef n = f.getName();
-    if (n.starts_with("air.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
+    if (n.starts_with("air.") || n.starts_with("mcl.math.") || n.starts_with("mcl.precise.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
     missing.insert(n.str());
   }
   for (GlobalVariable &g : M.globals())
@@ -714,12 +714,13 @@ bool Lower::run() {
     mpm.addPass(createModuleToFunctionPassAdaptor(std::move(fpm)));
   });
   std::string why;
-  if (!lowerAtomics(M, why) || !lowerIntrinsics(M, why)) return fail(why);
+  if (!lowerAtomics(M, why) || !lowerIntrinsics(M, O.fast_math, why)) return fail(why);
   passes([&](PassBuilder &, ModulePassManager &mpm) {
     mpm.addPass(createModuleToFunctionPassAdaptor(DCEPass()));
     mpm.addPass(GlobalDCEPass());
     mpm.addPass(StripDeadPrototypesPass());
   });
+  for (Function *f : kernels) guardPrivateReads(*f);
   metadata();
 
   raw_string_ostream os(why);

@@ -286,4 +286,29 @@ def image():
     return "\n".join(o)
 
 
-FILES = {"subgroup.cl": subgroup, "async.cl": async_copy, "dot_product.cl": dot_product, "image.cl": image, "image_air.ll": image_air}
+# Functions for which Metal's precise version meets OpenCL's error bounds, by the exhaustive test
+# of every float (math_brute_force). The compiler picks the fast version for builds with
+# -cl-fast-relaxed-math. Half precision is computed in single: it is as fast, and accurate.
+METAL_MATH = {name: 2 if name in ("pow", "powr", "atan2") else 1 for name in (  # not sinpi, tanpi: the sign of zero
+    "sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh exp exp2 exp10 log log2 log10 pow powr rsqrt").split()}
+
+
+def metal_math(name, public):
+    """Two files: what libclc's other functions call, always precise, and what programs call."""
+    n = METAL_MATH[name]
+    o = [HEAD]
+    for w in [1] + WIDTHS:
+        f, h = ("float", "half") if w == 1 else (f"float{w}", f"half{w}")
+        params = lambda t: ", ".join(f"{t} {v}" for v in "xy"[:n])
+        args = ", ".join("xy"[:n])
+        o.append(f"__attribute__((const, nothrow)) {f} f{w}({params(f)}) AIR(\"mcl.{'math' if public else 'precise'}.{name}.{w}\");")
+        for fn in [name] if public else [f"__clc_{name}"] + ["__clc_pow_fast"] * (name == "pow"):
+            o.append(f"CONSTFN {f} {fn}({params(f)}) {{ return f{w}({args}); }}")
+            if fn != "__clc_pow_fast":
+                o.append(f"CONSTFN {h} {fn}({params(h)}) {{ return convert_{h}(f{w}({', '.join(f'convert_{f}({v})' for v in 'xy'[:n])})); }}")
+    return "\n".join(o)
+
+
+FILES = {"subgroup.cl": subgroup, "async.cl": async_copy, "dot_product.cl": dot_product, "image.cl": image, "image_air.ll": image_air,
+         **{f"clc_{name}.cl": (lambda name=name: metal_math(name, False)) for name in METAL_MATH},
+         **{f"{name}.cl": (lambda name=name: metal_math(name, True)) for name in METAL_MATH}}

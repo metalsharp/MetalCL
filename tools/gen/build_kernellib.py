@@ -53,7 +53,7 @@ def main():
     os.makedirs(gen, exist_ok=True)
     for name, make in gen_kernellib.FILES.items():
         open(os.path.join(gen, name), "w").write(make())
-    ours = sorted(f for f in [*walk(OURS), *walk(gen)] if f.endswith((".cl", ".ll")))
+    ours = sorted(f for f in [*walk(OURS), *(os.path.join(gen, n) for n in gen_kernellib.FILES)] if f.endswith((".cl", ".ll")))
     names = {os.path.basename(f) for f in ours}
     jobs = [(f, []) for f in ours]
     for part, extra in (("clc", []), ("opencl", ["-Xclang", "-fdeclare-opencl-builtins"])):

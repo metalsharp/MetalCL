@@ -2,6 +2,8 @@
 // shifts, and the atomics' calling convention, follow PoCL's Metal driver (MIT, see
 // LICENSES/PoCL.txt).
 #include "air_private.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -138,6 +140,16 @@ struct Atomics {
   }
 
   bool run() {
+    // OpenCL's atomic_inc and atomic_dec arrive as increments that wrap at a limit, the largest value.
+    for (Function &f : m)
+      for (Instruction &i : instructions(f))
+        if (auto *r = dyn_cast<AtomicRMWInst>(&i))
+          if (auto op = r->getOperation(); op == AtomicRMWInst::UIncWrap || op == AtomicRMWInst::UDecWrap)
+            if (auto *limit = dyn_cast<ConstantInt>(r->getValOperand()); limit && limit->isMinusOne()) {
+              r->setOperation(op == AtomicRMWInst::UIncWrap ? AtomicRMWInst::Add : AtomicRMWInst::Sub);
+              r->setOperand(1, ConstantInt::get(limit->getType(), 1));
+            }
+
     SmallVector<AtomicRMWInst *, 8> loops;
     for (Function &f : m)
       for (Instruction &i : instructions(f))
@@ -285,21 +297,34 @@ Value *frexp(IRBuilder<> &b, Value *x, StructType *st) {
   return b.CreateInsertValue(r, b.CreateSExtOrTrunc(b.CreateSelect(special, zero, e), st->getElementType(1)), 1);
 }
 
+// Classes are ranges of the magnitude's bits, so a set of neighbouring ones takes one comparison.
 Value *fpclass(IRBuilder<> &b, Value *x, unsigned mask) {
+  if (popcount(mask & 0x3ffu) > 5) return b.CreateNot(fpclass(b, x, ~mask & 0x3ff));
   Float f(x->getType());
   Value *bits = b.CreateBitCast(x, f.it), *mag = b.CreateAnd(bits, f.k(f.sign() - 1));
-  Value *neg = b.CreateICmpSLT(bits, f.k(0)), *pos = b.CreateNot(neg);
-  uint64_t inf = f.inf(), quiet = inf | (1ull << (f.mant - 1)), norm = 1ull << f.mant;
-  Value *nan = b.CreateICmpUGT(mag, f.k(inf)), *qnan = b.CreateICmpUGE(mag, f.k(quiet));
-  Value *is_inf = b.CreateICmpEQ(mag, f.k(inf)), *is_zero = b.CreateICmpEQ(mag, f.k(0));
-  Value *is_sub = b.CreateICmpULT(b.CreateSub(mag, f.k(1)), f.k(norm - 1));
-  Value *is_norm = b.CreateICmpULT(b.CreateSub(mag, f.k(norm)), f.k(inf - norm));
-  Value *test[] = {b.CreateAnd(nan, b.CreateNot(qnan)), qnan, b.CreateAnd(is_inf, neg), b.CreateAnd(is_norm, neg), b.CreateAnd(is_sub, neg),
-                   b.CreateAnd(is_zero, neg), b.CreateAnd(is_zero, pos), b.CreateAnd(is_sub, pos), b.CreateAnd(is_norm, pos), b.CreateAnd(is_inf, pos)};
-  Value *r = Constant::getNullValue(neg->getType());
-  for (int i = 0; i < 10; i++)
-    if (mask >> i & 1) r = b.CreateOr(r, test[i]);
-  return r;
+  uint64_t inf = f.inf();
+  uint64_t start[] = {0, 1, 1ull << f.mant, inf, inf + 1, inf | (1ull << (f.mant - 1)), f.sign()};
+  // Zero, subnormal, normal, infinite, signaling, quiet: their bits for each sign.
+  const unsigned negative[] = {1 << 5, 1 << 4, 1 << 3, 1 << 2, 1, 2}, positive[] = {1 << 6, 1 << 7, 1 << 8, 1 << 9, 1, 2};
+  unsigned n = 0, p = 0;
+  for (unsigned i = 0; i < 6; i++) n |= !!(mask & negative[i]) << i, p |= !!(mask & positive[i]) << i;
+  Value *r = nullptr;
+  auto add = [&](unsigned set, Value *sign) {
+    for (unsigned i = 0; i < 6; i++) {
+      if (!(set >> i & 1)) continue;
+      unsigned e = i;
+      while (e < 6 && set >> e & 1) e++;
+      Value *low = i ? b.CreateSub(mag, f.k(start[i])) : mag;
+      Value *in = b.CreateICmpULT(low, f.k(start[e] - start[i]));
+      if (sign) in = b.CreateAnd(in, sign);
+      r = r ? b.CreateOr(r, in) : in;
+      i = e;
+    }
+  };
+  add(n & p, nullptr);
+  if (n & ~p) add(n & ~p, b.CreateICmpSLT(bits, f.k(0)));
+  if (p & ~n) add(p & ~n, b.CreateICmpSGE(bits, f.k(0)));
+  return r ? r : Constant::getNullValue(CmpInst::makeCmpResultType(x->getType()));
 }
 
 Value *reduce(IRBuilder<> &b, Intrinsic::ID id, Value *v) {
@@ -434,7 +459,21 @@ Value *maskCast(IRBuilder<> &b, BitCastInst *c) {
   return r;
 }
 
-bool lowerIntrinsics(Module &m, std::string &why) {
+bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
+  // The kernel library's calls of Metal's math functions (tools/gen/gen_kernellib.py).
+  for (Function &f : make_early_inc_range(m)) {
+    StringRef name = f.getName();
+    bool fast = fast_math && name.starts_with("mcl.math.");
+    if (!name.consume_front("mcl.math.") && !name.consume_front("mcl.precise.")) continue;
+    name = name.rsplit('.').first;
+    for (User *u : make_early_inc_range(f.users())) {
+      auto *c = cast<CallInst>(u);
+      IRBuilder<> b(c);
+      c->replaceAllUsesWith(callAir(m, b, Twine(fast ? "air.fast_" : "air.") + name, c->getType(), SmallVector<Value *, 2>(c->args())));
+      c->eraseFromParent();
+    }
+    f.eraseFromParent();
+  }
   SmallVector<Instruction *, 64> work;
   for (Function &f : m)
     for (Instruction &i : instructions(f)) {
@@ -506,6 +545,52 @@ bool lowerIntrinsics(Module &m, std::string &why) {
     c->eraseFromParent(); // lifetime markers, assumptions, prefetches: hints
   }
   return true;
+}
+
+// On a busy GPU, Metal can read private memory right after a loop before the loop's last write
+// to it has finished (docs/decisions/0005-metal-workarounds.md). A fence between them waits.
+void guardPrivateReads(Function &f) {
+  DominatorTree dt(f);
+  LoopInfo li(dt);
+  if (li.empty()) return;
+  SmallPtrSet<BasicBlock *, 8> fences;
+  for (Instruction &i : instructions(f)) {
+    auto *a = dyn_cast<AllocaInst>(&i);
+    if (!a) continue;
+    SmallVector<Value *, 16> todo{a};
+    SmallPtrSet<Value *, 16> seen;
+    SmallPtrSet<Loop *, 4> loops; // that write to it
+    SmallPtrSet<BasicBlock *, 8> reads;
+    while (!todo.empty()) {
+      Value *v = todo.pop_back_val();
+      if (!seen.insert(v).second) continue;
+      for (User *u : v->users()) {
+        auto *x = cast<Instruction>(u);
+        if (isa<GetElementPtrInst, PHINode, SelectInst, BitCastInst>(x)) {
+          todo.push_back(x);
+          continue;
+        }
+        if (x->mayWriteToMemory())
+          for (Loop *l = li.getLoopFor(x->getParent()); l; l = l->getParentLoop()) loops.insert(l);
+        if (x->mayReadFromMemory()) reads.insert(x->getParent());
+      }
+    }
+    for (Loop *l : loops) {
+      SmallVector<BasicBlock *, 4> exits;
+      l->getUniqueExitBlocks(exits);
+      for (BasicBlock *e : exits) {
+        bool soon = reads.count(e);
+        for (BasicBlock *next : successors(e)) soon |= reads.count(next);
+        if (soon) fences.insert(e);
+      }
+    }
+  }
+  for (BasicBlock *e : fences) {
+    IRBuilder<> b(&*e->getFirstInsertionPt());
+    Type *i32 = b.getInt32Ty();
+    b.CreateCall(airFunction(*f.getParent(), "air.atomic.fence", b.getVoidTy(), {i32, i32, i32}, false),
+                 {b.getInt32(1), b.getInt32(5), b.getInt32(2)}); // device memory, seq_cst, device scope: no less helps
+  }
 }
 
 } // namespace mcl

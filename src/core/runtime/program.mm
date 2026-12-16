@@ -522,7 +522,7 @@ API cl_int CL_API_CALL clGetKernelInfo(cl_kernel k, cl_kernel_info q, size_t siz
   case CL_KERNEL_REFERENCE_COUNT: return i.put<cl_uint>(k->api_refs);
   case CL_KERNEL_CONTEXT: return i.put<cl_context>(k->program->context.get());
   case CL_KERNEL_PROGRAM: return i.put<cl_program>(k->program.get());
-  case CL_KERNEL_ATTRIBUTES: return i.put(k->info->attributes);
+  case CL_KERNEL_ATTRIBUTES: return i.put(k->program->il.empty() ? k->info->attributes : ""); // OpenCL C only
   }
   return CL_INVALID_VALUE;
 }
