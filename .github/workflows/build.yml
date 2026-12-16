@@ -61,6 +61,32 @@ jobs:
           path: build/*/lib/*.dylib
           if-no-files-found: error
 
+  run:
+    name: Run kernels on ${{ matrix.os }}
+    needs: core
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: libraries
+          path: build
+
+      # The runners' GPU is a virtual one.
+      - name: Smoke test
+        env:
+          METALCL_LOG: 1
+        run: |
+          sw_vers
+          system_profiler SPDisplaysDataType | head -20
+          clang -w -I vendor/opencl-headers tests/gpu/smoke.c -L build/arm64/lib -lMetalCL -Wl,-rpath,"$PWD/build/arm64/lib" -o smoke
+          ./smoke
+
   wine:
     name: Wine modules
     needs: core

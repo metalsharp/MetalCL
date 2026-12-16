@@ -1,0 +1,114 @@
+name: release
+
+# A commit on main whose project() version in CMakeLists.txt has no tag v<version> yet makes
+# that release. Pull requests never run this, so their code never sees the signing secrets.
+# With the secrets below the libraries are signed with a Developer ID and notarized; without
+# them they are signed ad hoc, and the release notes say so.
+on:
+  push:
+    branches: [main]
+    paths: [CMakeLists.txt]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check for a new version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(MetalCL VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          test -n "$version"
+          release=true
+          # 0.x is development.
+          case $version in 0.*) release=false ;; esac
+          if test "$GITHUB_REF" != refs/heads/main; then release=false; fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then release=false; fi
+          printf 'version=%s\nrelease=%s\n' "$version" "$release" | tee -a "$GITHUB_OUTPUT"
+
+  release:
+    name: Publish ${{ needs.version.outputs.version }}
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: macos-15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the toolchain, llvm-mingw and Wine's headers
+        run: |
+          scripts/fetch-toolchain.sh "$RUNNER_TEMP/toolchain"
+          scripts/fetch-wine-tools.sh "$RUNNER_TEMP/deps"
+          echo "$RUNNER_TEMP/deps/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Import the Developer ID certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if test -z "$MACOS_CERTIFICATE_P12"; then
+            echo "::warning::No signing secrets: the libraries are signed ad hoc and not notarized"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/id.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          rm -f "$RUNNER_TEMP/id.p12"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/Developer ID Application:/ {print $2; exit}')
+          test -n "$identity" || { echo "the certificate holds no Developer ID Application identity"; exit 1; }
+          echo "METALCL_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        run: scripts/package.sh "$RUNNER_TEMP/toolchain" "$RUNNER_TEMP/deps/wine" "$RUNNER_TEMP/out"
+
+      - name: Notarize
+        if: env.METALCL_SIGN_IDENTITY != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          ditto -c -k "$RUNNER_TEMP/out/stage" "$RUNNER_TEMP/notarize.zip"
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${auth[@]}" --wait --timeout 1h --output-format json > "$RUNNER_TEMP/notary.json"
+          if test "$(plutil -extract status raw "$RUNNER_TEMP/notary.json")" != Accepted; then
+            xcrun notarytool log "$(plutil -extract id raw "$RUNNER_TEMP/notary.json")" "${auth[@]}" || true
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp "docs/release-notes/$VERSION.md" "$RUNNER_TEMP/notes.md"
+          if test -z "${METALCL_SIGN_IDENTITY:-}"; then cat docs/release-notes/not-notarized.md >> "$RUNNER_TEMP/notes.md"; fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "MetalCL $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP"/out/metalcl-"$VERSION"-*.tar.gz "$RUNNER_TEMP/out/SHA256SUMS.txt"
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
