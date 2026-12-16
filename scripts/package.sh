@@ -16,7 +16,8 @@ BUILD=${BUILD:-$ROOT/build}
 "$ROOT/scripts/build.sh" "$TOOLCHAIN" "$BUILD"
 
 sign() {
-    if test -n "${METALCL_SIGN_IDENTITY:-}"; then codesign -f --options runtime --timestamp -s "$METALCL_SIGN_IDENTITY" "$@"
+    if test -n "${METALCL_SIGN_IDENTITY:-}"; then
+        codesign -f --options runtime --timestamp -s "$METALCL_SIGN_IDENTITY" ${METALCL_SIGN_KEYCHAIN:+--keychain "$METALCL_SIGN_KEYCHAIN"} "$@"
     else codesign -f -s - "$@"; fi
 }
 common() { # directory

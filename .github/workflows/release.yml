@@ -80,11 +80,16 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security import "$RUNNER_TEMP/id.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
           rm -f "$RUNNER_TEMP/id.p12"
-          security list-keychains -d user -s "$keychain" login.keychain-db
+          # In front of the keychains already searched, which a self-hosted Mac keeps.
+          old=()
+          while IFS= read -r k; do k=${k#*\"}; old+=("${k%\"}"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${old[@]}"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           identity=$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/Developer ID Application:/ {print $2; exit}')
           test -n "$identity" || { echo "the certificate holds no Developer ID Application identity"; exit 1; }
           echo "METALCL_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          # A self-hosted Mac may hold the same identity in its login keychain, which makes the name ambiguous.
+          echo "METALCL_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
       - name: Build and package
         run: scripts/package.sh "$RUNNER_TEMP/toolchain" "$RUNNER_TEMP/deps/wine" "$RUNNER_TEMP/out"
