@@ -463,8 +463,8 @@ bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
   // The kernel library's calls of Metal's math functions (tools/gen/gen_kernellib.py).
   for (Function &f : make_early_inc_range(m)) {
     StringRef name = f.getName();
-    bool fast = fast_math && name.starts_with("mcl.math.");
-    if (!name.consume_front("mcl.math.") && !name.consume_front("mcl.precise.")) continue;
+    bool fast = name.starts_with("mcl.fast.") || (fast_math && name.starts_with("mcl.math."));
+    if (!name.consume_front("mcl.math.") && !name.consume_front("mcl.precise.") && !name.consume_front("mcl.fast.")) continue;
     name = name.rsplit('.').first;
     for (User *u : make_early_inc_range(f.users())) {
       auto *c = cast<CallInst>(u);

@@ -218,7 +218,7 @@ def image():
     for im, (k, dims, layer, depth) in IMAGES.items():
         for acc, q in (("ro", "read_only"), ("wo", "write_only"), ("rw", "read_write")):
             ty = f"{q} {im}_t"
-            o.append(f"CONSTFN global const struct mcl_image *desc({ty} im) AIR(\"__mcl_image.{im}.{acc}\");")
+            o.append(f"CONSTFN constant struct mcl_image *desc({ty} im) AIR(\"__mcl_image.{im}.{acc}\");")
             # queries
             o.append(f"CONSTFN int get_image_width({ty} im) {{ return desc(im)->width; }}")
             o.append(f"CONSTFN int get_image_channel_data_type({ty} im) {{ return desc(im)->type; }}")
@@ -265,7 +265,7 @@ def image():
                 ret, post = ("float", ".x") if depth else (cty, "")
                 for ct in ("int", "float"):
                     b = [f"FN {ret} read_image{p}({ty} im, sampler_t smp, {ct}{cw} c) {{",
-                         "  global const struct mcl_image *d = desc(im); uint s = bits(smp); bool out = false;"]
+                         "  constant struct mcl_image *d = desc(im); uint s = bits(smp); bool out = false;"]
                     if layer:
                         cl = ca(dims)
                         b.append(f"  uint l = clamp((int){'rint(' + cl + ')' if ct == 'float' else cl}, 0, d->array_size - 1);")
@@ -278,7 +278,7 @@ def image():
                     i = f"(int2)({i}, 0)" if dims == 1 else f"(int{dims})({i})"
                     b.append(f"  int{max(dims, 2)} i = {i};")
                     b.append(f"  {cty} v = __mcl_read_{k}_ro_{p}(d->tex, i{la});")
-                    b.append(f"  return out ? {'0.0f' if depth else f'border_{p}(d)'} : v{post};\n}}")
+                    b.append(f"  {ret} e = {'0.0f' if depth else f'border_{p}(d)'};\n  return out ? e : v{post};\n}}")
                     o.append("\n".join(b))
             if not depth:
                 for ct in ("int", "float"):
@@ -292,16 +292,20 @@ def image():
 METAL_MATH = {name: 2 if name in ("pow", "powr", "atan2") else 1 for name in (  # not sinpi, tanpi: the sign of zero
     "sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh exp exp2 exp10 log log2 log10 pow powr rsqrt").split()}
 
+# Those whose fast version meets the bounds too, and treats NaN and infinity properly.
+METAL_FAST = {"acos", "asin", "atan", "exp2", "log2", "rsqrt"}
+
 
 def metal_math(name, public):
     """Two files: what libclc's other functions call, always precise, and what programs call."""
     n = METAL_MATH[name]
+    kind = "fast" if name in METAL_FAST else "math" if public else "precise"
     o = [HEAD]
     for w in [1] + WIDTHS:
         f, h = ("float", "half") if w == 1 else (f"float{w}", f"half{w}")
         params = lambda t: ", ".join(f"{t} {v}" for v in "xy"[:n])
         args = ", ".join("xy"[:n])
-        o.append(f"__attribute__((const, nothrow)) {f} f{w}({params(f)}) AIR(\"mcl.{'math' if public else 'precise'}.{name}.{w}\");")
+        o.append(f"__attribute__((const, nothrow)) {f} f{w}({params(f)}) AIR(\"mcl.{kind}.{name}.{w}\");")
         for fn in [name] if public else [f"__clc_{name}"] + ["__clc_pow_fast"] * (name == "pow"):
             o.append(f"CONSTFN {f} {fn}({params(f)}) {{ return f{w}({args}); }}")
             if fn != "__clc_pow_fast":

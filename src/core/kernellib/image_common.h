@@ -32,12 +32,12 @@ FN static int texel(int i, int n, uint s, bool *out) {
 CONSTFN static float unit(float u, int n, uint s) { return s & CLK_NORMALIZED_COORDS_TRUE ? u : u / n; }
 
 // The runtime's table: 5 addressing modes, then the same with an opaque black border.
-FN static constant void *sampler_for(uint s, global const struct mcl_image *d) {
+FN static constant void *sampler_for(uint s, constant struct mcl_image *d) {
   return __mcl_root()->samplers[(ADDRESS(s) >> 1) + (d->flags & MCL_IMAGE_NO_ALPHA ? 5 : 0)];
 }
 
-FN static float4 border_f(global const struct mcl_image *d) { return (float4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
-FN static int4 border_i(global const struct mcl_image *d) { return (int4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
-FN static uint4 border_ui(global const struct mcl_image *d) { return (uint4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
+FN static float4 border_f(constant struct mcl_image *d) { return (float4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
+FN static int4 border_i(constant struct mcl_image *d) { return (int4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
+FN static uint4 border_ui(constant struct mcl_image *d) { return (uint4)(0, 0, 0, d->flags & MCL_IMAGE_NO_ALPHA ? 1 : 0); }
 
 #endif

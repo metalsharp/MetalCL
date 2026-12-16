@@ -10,6 +10,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
+#include <set>
 #include <sstream>
 
 extern "C" const char mcl_kernel_library[];
@@ -29,6 +30,48 @@ std::string toBitcode(Module &m) {
   WriteBitcodeToFile(m, os);
   return std::string(v.begin(), v.end());
 }
+
+// The kernel library (written by tools/gen/build_kernellib.py): many small modules, and which
+// of them defines each symbol. Reading them as one would take ten times as long as all the rest.
+struct Library {
+  struct Range { uint32_t at, size; };
+  struct Symbol { uint32_t name, module; };
+  StringRef data = kernelLibrary();
+  uint32_t modules = word(0), count = word(4);
+  const Range *ranges = reinterpret_cast<const Range *>(data.data() + 8);
+  const Symbol *symbols = reinterpret_cast<const Symbol *>(ranges + modules);
+
+  uint32_t word(size_t at) const { return *reinterpret_cast<const uint32_t *>(data.data() + at); }
+  StringRef name(const Symbol &s) const { return StringRef(data.data() + s.name); }
+  int find(StringRef n) const {
+    auto *s = std::lower_bound(symbols, symbols + count, n, [&](const Symbol &a, StringRef b) { return name(a) < b; });
+    return s != symbols + count && name(*s) == n ? int(s->module) : -1;
+  }
+
+  // Adds what `m` uses, and what that uses in turn.
+  bool link(Module &m, std::string &log) const {
+    for (bool more = true; more;) {
+      more = false;
+      std::set<int> need;
+      auto want = [&](GlobalValue &g) {
+        if (g.isDeclaration() && !g.use_empty())
+          if (int i = find(g.getName()); i >= 0) need.insert(i);
+      };
+      for (Function &f : m)
+        if (!f.isIntrinsic()) want(f);
+      for (GlobalVariable &g : m.globals()) want(g);
+      for (int i : need) { // perhaps not for the first time, if other functions of it are needed now
+        auto part = getLazyBitcodeModule(MemoryBufferRef(data.substr(ranges[i].at, ranges[i].size), "kernel library"), m.getContext());
+        if (!part) return log += "error: " + toString(part.takeError()) + "\n", false;
+        if (m.getDataLayout() != (*part)->getDataLayout()) m.setDataLayout((*part)->getDataLayout());
+        m.setTargetTriple((*part)->getTargetTriple());
+        if (Linker::linkModules(m, std::move(*part), Linker::LinkOnlyNeeded)) return false;
+        more = true;
+      }
+    }
+    return true;
+  }
+};
 
 void logTo(LLVMContext &c, std::string &log) {
   c.setDiagnosticHandlerCallBack(
@@ -120,11 +163,8 @@ struct CompilerImpl final : Compiler {
       r.ok = true;
       return r;
     }
-    auto lib = getLazyBitcodeModule(MemoryBufferRef(kernelLibrary(), "kernel library"), c);
-    if (!lib) return r.log += "error: " + toString(lib.takeError()) + "\n", r;
-    all->setDataLayout((*lib)->getDataLayout());
-    all->setTargetTriple((*lib)->getTargetTriple());
-    if (Linker::linkModules(*all, std::move(*lib), Linker::LinkOnlyNeeded)) return r;
+    static const Library library;
+    if (!library.link(*all, r.log)) return r;
     if (!lowerToAir(*all, o, r.program, r.log)) return dump(*all, "failed"), r;
     dump(*all, "air");
     r.ok = r.program.kernels.empty() || writeMetallib(*all, r.program.kernels, r.program.metallib, r.log);

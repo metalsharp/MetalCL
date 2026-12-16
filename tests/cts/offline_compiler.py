@@ -32,7 +32,7 @@ steps = [
      ",".join("+" + n for n in names), *defines, "-cl-kernel-arg-info", "-Wno-everything",
      "-internal-isystem", os.path.join(os.environ["METALCL_LLVM_BIN"], "../lib/clang/23/include"),
      *build, "-o", tmp + ".bc", opt["source"]],
-    [tool("llvm-spirv"), "--spirv-max-version=1.4", "--spirv-ext=+SPV_KHR_integer_dot_product,+SPV_EXT_shader_atomic_float_add,"
+    [tool("llvm-spirv"), "--spirv-max-version=1.6", "--spirv-ext=+SPV_KHR_bit_instructions,+SPV_KHR_integer_dot_product,+SPV_EXT_shader_atomic_float_add,"
      "+SPV_EXT_shader_atomic_float_min_max,+SPV_KHR_no_integer_wrap_decoration,+SPV_KHR_expect_assume,+SPV_KHR_subgroup_rotate",
      tmp + ".bc", "-o", tmp],
 ]

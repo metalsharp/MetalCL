@@ -153,6 +153,7 @@ void Lower::lowerHelpers() {
       IRBuilder<> b(c);
       Value *x = c->getArgOperand(0), *r = x;
       if (sampler) r = b.CreateTrunc(b.CreatePtrToInt(x, b.getInt64Ty()), I32);
+      if (image) r = b.CreateIntToPtr(b.CreatePtrToInt(x, b.getInt64Ty()), c->getType()); // in constant memory
       if (literal) r = b.CreateIntToPtr(b.CreateZExt(x, b.getInt64Ty()), c->getType());
       // Where the GPU flushes single-precision denormals, canonicalize is a flush. Doing it
       // here, on the bits, lets the kernel library's "are denormals zero" test fold.
@@ -245,7 +246,7 @@ bool Lower::checkCalls() {
   for (Function &f : M) {
     if (!f.isDeclaration() || f.use_empty() || f.isIntrinsic()) continue;
     StringRef n = f.getName();
-    if (n.starts_with("air.") || n.starts_with("mcl.math.") || n.starts_with("mcl.precise.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
+    if (n.starts_with("air.") || n.starts_with("mcl.math.") || n.starts_with("mcl.precise.") || n.starts_with("mcl.fast.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
     missing.insert(n.str());
   }
   for (GlobalVariable &g : M.globals())

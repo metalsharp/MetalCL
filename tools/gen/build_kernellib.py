@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the kernel library: the OpenCL C built-in functions as one LLVM bitcode file.
+"""Builds the kernel library: the OpenCL C built-in functions as LLVM bitcode, in indexed pieces.
 
   build_kernellib.py --llvm LLVM_PREFIX --out kernellib.bc [--work DIR]
 
@@ -7,7 +7,7 @@ It compiles libclc's generic sources (vendor/libclc) and MetalCL's own
 (src/core/kernellib). A file of ours replaces the libclc file of the same name; EXCLUDE
 names the libclc files that ours replace under another name. Only compiles what changed.
 """
-import argparse, concurrent.futures, hashlib, os, subprocess, sys
+import argparse, concurrent.futures, hashlib, os, struct, subprocess, sys
 
 import gen_kernellib
 
@@ -30,6 +30,9 @@ FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-no
          "-ffp-contract=off", "-fdiscard-value-names", "-Wno-unknown-assumption", "-Wno-everything",
          "-D__CLC_PRIVATE_ADDRSPACE_VAL=0", "-D__CLC_GENERIC_ADDRSPACE_VAL=4", "-DFP_FAST_FMAF=1", "-DFP_FAST_FMA_HALF=1",
          "-I", os.path.join(CLC, "clc", "include"), "-I", os.path.join(CLC, "opencl", "include"), "-I", OURS]
+
+# Symbols in a piece of the library, roughly. A build loads only the pieces that it needs.
+PIECE = 48
 
 # libclc files (by directory or path under lib/generic) whose functions MetalCL defines itself.
 EXCLUDE = {line.split("#")[0].strip() for line in open(os.path.join(OURS, "exclude.txt"))} - {""}
@@ -94,11 +97,54 @@ def main():
         print(f"== {os.path.relpath(f, ROOT)}\n{err[:1500]}", file=sys.stderr)
     if bad:
         sys.exit(f"{len(bad)} of {len(done)} files failed")
-    files = os.path.join(work, "files.rsp")
-    open(files, "w").write("\n".join(d[1] for d in done))
-    subprocess.run([tool("llvm-link"), "@" + files, "-o", a.out + ".tmp"], check=True)
-    os.rename(a.out + ".tmp", a.out)
-    print(f"{a.out}: {len(done)} files, {os.path.getsize(a.out) // 1024} KB")
+    pack(a.out, pieces([d[1] for d in done], tool))
+
+
+def pieces(files, tool):
+    """The modules, with large ones split, and the symbols that each defines."""
+    def split(f):
+        def defined(g):
+            out = subprocess.run([tool("llvm-nm"), "--defined-only", "--extern-only", "--format=just-symbols", g],
+                                 capture_output=True, text=True, check=True).stdout
+            return [l for l in out.splitlines() if l]
+        names = defined(f)
+        if len(names) <= 2 * PIECE:
+            return [(f, names)]
+        n = len(names) // PIECE
+        if not os.path.exists(f"{f}.{n}.done"):
+            subprocess.run([tool("llvm-split"), f"-j{n}", "--preserve-locals", "-o", f + ".part", f], check=True)
+            for i in range(n): # each still declares all that the others define
+                g = f"{f}.part{i}"
+                subprocess.run([tool("opt"), "-passes=strip-dead-prototypes", g, "-o", g + ".tmp"], check=True)
+                os.rename(g + ".tmp", g)
+            open(f"{f}.{n}.done", "w").close()
+        return [(g, defined(g)) for g in (f"{f}.part{i}" for i in range(n))]
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        return [p for group in pool.map(split, files) for p in group if p[1]]
+
+
+def pack(path, parts):
+    """The format that findInLibrary (compiler.cc) reads: counts, module ranges, sorted symbols, names, modules."""
+    symbols = {}
+    for i, (_, names) in enumerate(parts):
+        for n in names:
+            symbols.setdefault(n.encode(), i)
+    order = sorted(symbols)
+    blobs = [open(f, "rb").read() for f, _ in parts]
+    names, at = b"", 8 + 8 * len(blobs) + 8 * len(order)
+    table = b""
+    for n in order:
+        table += struct.pack("<II", at + len(names), symbols[n])
+        names += n + b"\0"
+    names += b"\0" * (-(at + len(names)) % 8)
+    at += len(names)
+    ranges = b""
+    for b in blobs:
+        ranges += struct.pack("<II", at, len(b))
+        at += len(b)
+    with open(path + ".tmp", "wb") as f:
+        f.write(struct.pack("<II", len(blobs), len(order)) + ranges + table + names + b"".join(blobs))
+    os.rename(path + ".tmp", path)
 
 
 main()
