@@ -9,6 +9,12 @@ on:
     branches: [main]
     paths: [CMakeLists.txt]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to build. metalcl-release is a self-hosted Mac, for when GitHub's macOS runners are busy.
+        type: choice
+        options: [macos-15, metalcl-release]
+        default: macos-15
 
 permissions:
   contents: read
@@ -42,7 +48,7 @@ jobs:
     name: Publish ${{ needs.version.outputs.version }}
     needs: version
     if: needs.version.outputs.release == 'true'
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner == 'metalcl-release' && fromJSON('["self-hosted", "macOS", "ARM64", "metalcl-release"]') || 'macos-15' }}
     permissions:
       contents: write
     env:
