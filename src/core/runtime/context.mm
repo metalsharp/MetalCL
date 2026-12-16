@@ -16,11 +16,13 @@ void _cl_context::track(id<MTLAllocation> a) {
 void _cl_context::untrack(id<MTLAllocation> a) {
   std::lock_guard l(residency_lock);
   [residency removeAllocation:a], residency_dirty = true;
+  // The set keeps what it held until it is committed.
+  if ((residency_removed += a.allocatedSize) >= 16 << 20) [residency commit], residency_dirty = false, residency_removed = 0;
 }
 void _cl_context::commitResidency() {
   if (!residency_dirty) return;
   std::lock_guard l(residency_lock);
-  if (residency_dirty.exchange(false)) [residency commit];
+  if (residency_dirty.exchange(false)) [residency commit], residency_removed = 0;
 }
 
 // Staging buffers come in powers of two, and a few are kept.

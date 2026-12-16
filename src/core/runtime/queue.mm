@@ -20,6 +20,8 @@ static std::vector<cl_event> g_host_writers;  // pending commands with a host_ds
 
 constexpr int kBatchCommands = 64;
 constexpr size_t kMaxInFlight = 256;
+constexpr size_t kReleased = 64 << 20; // memory released by the program that is worth a commit
+static thread_local bool t_in_handler = false;
 
 bool logging() {
   static bool on = getenv("METALCL_LOG") != nullptr;
@@ -108,17 +110,23 @@ static void commit(cl_command_queue q) {
   q->encoded = 0;
   b->value = ++q->value;
   b->committed = true;
+  if ((b->released = q->context->released.exchange(0))) {
+    q->context->releasing += b->released;
+    q->context->reclaim.push_back({q, b});
+  }
   [b->cb encodeSignalEvent:q->timeline value:b->value];
   q->context->commitResidency();
   q->in_flight.push_back(b);
   Ref<_cl_command_queue> keep(q);
   [b->cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+    t_in_handler = true;
     Calls calls;
     {
       std::lock_guard l(g_lock);
       finishBatches(keep.get(), calls);
     }
     for (auto &c : calls) c();
+    t_in_handler = false;
   }];
   Calls calls;
   uint64_t t = now();
@@ -197,7 +205,7 @@ static bool pump(cl_command_queue q, Calls &calls) {
       continue;
     }
     if (e->hold) q->holding = e, commit(q);
-    else if (q->profiling() || ++q->encoded >= kBatchCommands) commit(q);
+    else if (q->profiling() || ++q->encoded >= kBatchCommands || q->context->released >= kReleased) commit(q);
   }
   if (q->waiting.empty()) g_blocked.erase(q);
   else g_blocked.insert(q);
@@ -236,7 +244,12 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
       setStatus(c.get(), status, calls);
     }
     f->commands.clear();
+    if (f->released) {
+      q->context->releasing -= f->released;
+      std::erase_if(q->context->reclaim, [&](auto &r) { return r.second == f; });
+    }
   }
+  if (q->in_flight.empty()) q->context->commitResidency();
   pumpAll(calls);
 }
 
@@ -254,6 +267,23 @@ static void waitBatch(cl_command_queue q, const std::shared_ptr<Batch> &b) {
     }
   }
   for (auto &c : calls) c();
+}
+
+// A program that allocates, uses and releases in a loop would otherwise get far ahead of the
+// GPU, with all of that memory waiting.
+void reclaim(cl_context c) {
+  if (t_in_handler) return; // what it would wait for needs this thread
+  const size_t limit = std::max<size_t>(256 << 20, c->devices[0]->global_mem / 16);
+  for (;;) {
+    Ref<_cl_command_queue> q;
+    std::shared_ptr<Batch> b;
+    {
+      std::lock_guard l(g_lock);
+      if (c->releasing <= limit) return;
+      q = Ref<_cl_command_queue>(c->reclaim.front().first), b = c->reclaim.front().second;
+    }
+    waitBatch(q.get(), b);
+  }
 }
 
 static void run(Calls &calls) {

@@ -149,6 +149,15 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   id<MTLResidencySet> residency;
   std::mutex residency_lock;
   std::atomic<bool> residency_dirty{false};
+  size_t residency_removed = 0; // bytes, since the last commit
+  // Bytes the program has released while commands still use them: not in a batch on its way
+  // to the GPU yet, and in those that are (under g_lock).
+  std::atomic<size_t> released{0};
+  size_t releasing = 0;
+  // Released memory that only kernel arguments refer to, oldest first. Not references.
+  std::deque<cl_mem> stale;
+  std::mutex stale_lock;
+  std::deque<std::pair<cl_command_queue, std::shared_ptr<mcl::Batch>>> reclaim; // under g_lock
   std::mutex pool_lock;
   std::multimap<size_t, id<MTLBuffer>> pool; // staging
   size_t pool_bytes = 0;
@@ -208,7 +217,9 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   std::atomic<int> arg_refs{0}; // the references that kernel arguments hold
   std::atomic<bool> announced{false};
   void announce(); // runs the destructor callbacks, once
-  void releasing() { if (int a = arg_refs; a && refs - 1 <= a) announce(); }
+  void releasing() { if (int a = arg_refs; a && refs - 1 <= a) announce(), becomeStale(); }
+  bool stale = false, gone = false; // under the context's stale_lock
+  void becomeStale();
 
   ~_cl_mem();
   bool isImage() const { return type != CL_MEM_OBJECT_BUFFER && type != CL_MEM_OBJECT_PIPE; }
@@ -261,8 +272,8 @@ struct _cl_program : mcl::Object<mcl::Magic::Program> {
 
 namespace mcl {
 // A kernel argument does not keep a memory object alive as far as the application can tell:
-// its destructor callbacks run as if the kernel were not there. The memory itself stays, so
-// that a kernel enqueued too late still finds it.
+// its destructor callbacks run as if the kernel were not there. The memory itself stays for a
+// while, so that a kernel enqueued too late still finds it.
 class ArgMem {
   Ref<_cl_mem> m;
 public:
@@ -333,7 +344,9 @@ struct Batch {
   std::vector<Ref<_cl_event>> commands;
   uint64_t value = 0; // of the queue's timeline, when done
   bool committed = false, completed = false;
+  size_t released = 0; // see _cl_context::released
 };
+void reclaim(cl_context c); // waits if much released memory is still in use
 
 struct Queue {
   id<MTLCommandQueue> mtl;

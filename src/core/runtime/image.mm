@@ -212,6 +212,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   auto bad = [&](cl_int e) { unref(m); return fail(e); };
   id<MTLDevice> dev = c->mtl();
   @autoreleasepool {
+    reclaim(c);
     auto td = [MTLTextureDescriptor new];
     td.pixelFormat = fmt->mtl;
     td.width = d->image_width, td.height = h;

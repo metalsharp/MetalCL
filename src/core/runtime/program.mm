@@ -690,7 +690,7 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
     for (size_t i = 0; i < k->args.size(); i++) {
       const ArgValue &v = k->args[i];
       const KernelArg &a = info.args[i];
-      if (!v.set) return CL_INVALID_KERNEL_ARGS;
+      if (!v.set || (v.mem && v.mem->gone)) return CL_INVALID_KERNEL_ARGS;
       auto put = [&](auto x) { memcpy(&root[a.offset], &x, sizeof x); };
       switch (a.kind) {
       case ArgKind::Pod: memcpy(&root[a.offset], v.pod.data(), v.pod.size()); break;

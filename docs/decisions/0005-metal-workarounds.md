@@ -10,5 +10,7 @@ removing the workaround. Seen on an Apple M6 with macOS 27.3.
 | `MTLResidencySet` loses additions made from two threads at once; the GPU then reads zeros, with no error | Every change is made under a lock | CTS `integer_ops`, threaded: failed in every run before, none since |
 | The back end aborts on a bitcast between a boolean vector and an integer (`unable to legalize instruction`) | The compiler expands it (`maskCast`) | CTS `geometrics`, `normalize` |
 | The back end mishandles `unreachable` | Lowered to `ret` | Probe |
+| `precise::pow` and `powr` of constants 0 or infinity, also of one constant component, are NaN. | The exponent is made to look variable (`hide` in `air_ops.cc`) | `tests/gpu/folding.py`; Metal alone does the same; darktable's `colorbalancergb` came out black |
+| An integer made from a constant NaN or infinity is undefined, and so is what depends on it: `select(v, -v, int4(v) & 1)` is 0. | `sinpi`, `cospi`, `tanpi` (`__clc_piArgReductionS`) and `expm1` hide the value they convert (`defineConversions`) | `tests/gpu/folding.py` |
 | The back end folds reads of constant aggregates it should not | `externally_initialized` on them | Probe |
 | Constants are aligned to 32 bytes at most | Larger ones whose address is observed go in the program's buffer | CTS `basic`, `kernel_memory_alignment_constant` |

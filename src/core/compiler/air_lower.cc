@@ -246,7 +246,7 @@ bool Lower::checkCalls() {
   for (Function &f : M) {
     if (!f.isDeclaration() || f.use_empty() || f.isIntrinsic()) continue;
     StringRef n = f.getName();
-    if (n.starts_with("air.") || n.starts_with("mcl.math.") || n.starts_with("mcl.precise.") || n.starts_with("mcl.fast.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
+    if (n.starts_with("air.") || n.starts_with("mcl.") || other.contains(n) || any_of(kInputs, [&](const Input &i) { return n == i.accessor; })) continue;
     missing.insert(n.str());
   }
   for (GlobalVariable &g : M.globals())
@@ -688,6 +688,7 @@ bool Lower::run() {
     if (g.getAddressSpace() == kConstant && g.hasInitializer()) g.setConstant(true);
   replaceOpaqueTypes();
   lowerHelpers();
+  defineConversions(M);
   optimize();
   if (!inlineAll() || !moveConstants() || !checkCalls()) return false;
 

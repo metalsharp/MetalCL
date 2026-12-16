@@ -67,8 +67,35 @@ void _cl_mem::announce() {
   if (announced.exchange(true)) return;
   for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
 }
+// Keeps the latest few of these, and frees the memory of the others.
+void _cl_mem::becomeStale() {
+  std::vector<Ref<_cl_mem>> parents; // let go without the lock
+  auto c = context.get();
+  std::lock_guard l(c->stale_lock);
+  if (stale || gone) return;
+  stale = true;
+  c->stale.push_back(this);
+  size_t total = 0, limit = std::max<size_t>(64 << 20, c->devices[0]->global_mem / 32);
+  for (auto i = c->stale.end(); i != c->stale.begin();) {
+    cl_mem m = *--i;
+    if ((total += m->size) <= limit) continue;
+    i = c->stale.erase(i);
+    m->stale = false;
+    if (m->refs - (m == this) > m->arg_refs) { total -= m->size; continue; } // in use again
+    m->gone = true;
+    if (m->owns) c->untrack(m->buffer);
+    if (m->texture) c->untrack(m->texture);
+    if (m->descriptor) c->untrack(m->descriptor);
+    m->owns = false, m->buffer = nil, m->texture = nil, m->descriptor = nil;
+    parents.push_back(std::move(m->parent));
+  }
+}
 _cl_mem::~_cl_mem() {
   announce();
+  {
+    std::lock_guard l(context->stale_lock);
+    if (stale) std::erase(context->stale, this);
+  }
   if (owns) context->untrack(buffer);
   if (texture) context->untrack(texture);
   if (descriptor) context->untrack(descriptor);
@@ -90,6 +117,7 @@ static cl_mem makeBuffer(cl_context c, const cl_mem_properties *props, cl_mem_fl
   m->flags = flags, m->size = size;
   if (props) m->properties = {0};
   @autoreleasepool {
+    reclaim(c);
     if (!allocate(m, host_ptr)) return unref(m), fail(CL_MEM_OBJECT_ALLOCATION_FAILURE);
   }
   if (err) *err = CL_SUCCESS;
@@ -133,7 +161,12 @@ API cl_mem CL_API_CALL clCreateSubBuffer(cl_mem b, cl_mem_flags flags, cl_buffer
 }
 
 API cl_int CL_API_CALL clRetainMemObject(cl_mem m) { return retainApi(m, CL_INVALID_MEM_OBJECT); }
-API cl_int CL_API_CALL clReleaseMemObject(cl_mem m) { @autoreleasepool { return releaseApi(m, CL_INVALID_MEM_OBJECT); } }
+API cl_int CL_API_CALL clReleaseMemObject(cl_mem m) {
+  @autoreleasepool {
+    if (valid(m) && m->api_refs == 1 && m->refs > 1 + m->arg_refs) m->context->released += m->size; // commands still use it
+    return releaseApi(m, CL_INVALID_MEM_OBJECT);
+  }
+}
 API cl_int CL_API_CALL clSetMemObjectDestructorCallback(cl_mem m, void(CL_CALLBACK *fn)(cl_mem, void *), void *data) {
   if (!valid(m)) return CL_INVALID_MEM_OBJECT;
   if (!fn) return CL_INVALID_VALUE;

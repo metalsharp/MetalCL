@@ -1,6 +1,7 @@
 // LLVM atomics and intrinsics to AIR. The expansions of ldexp, frexp, fpclass and funnel
 // shifts, and the atomics' calling convention, follow PoCL's Metal driver (MIT, see
 // LICENSES/PoCL.txt).
+#include "abi.h"
 #include "air_private.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
@@ -238,6 +239,27 @@ Value *callAir(Module &m, IRBuilder<> &b, const Twine &name, Type *ret, ArrayRef
   return out;
 }
 
+// A value that Metal cannot tell is `v`: it evaluates some functions of constants wrongly
+// (docs/decisions/0005-metal-workarounds.md). Costs nothing, as it is the same for all work-items.
+Value *hide(IRBuilder<> &b, Value *v) {
+  Function *f = b.GetInsertBlock()->getParent();
+  IRBuilder<> e(&*f->getEntryBlock().getFirstInsertionPt());
+  Type *i32 = b.getInt32Ty(), *t = v->getType(), *it = t->getWithNewType(b.getIntNTy(t->getScalarSizeInBits()));
+  Value *dims = e.CreateLoad(i32, e.CreateConstInBoundsGEP1_64(e.getInt8Ty(), f->getArg(0), offsetof(Root, work_dim)));
+  Value *zero = e.CreateZExtOrTrunc(e.CreateAnd(dims, 256), it->getScalarType()); // it is 1, 2 or 3
+  if (auto *vt = dyn_cast<FixedVectorType>(t)) zero = b.CreateVectorSplat(vt->getNumElements(), zero);
+  return b.CreateBitCast(b.CreateXor(b.CreateBitCast(v, it), zero), t);
+}
+Value *callMath(Module &m, IRBuilder<> &b, StringRef name, bool fast, Type *t, SmallVector<Value *, 3> args) {
+  if (name == "pow" || name == "powr") args[1] = hide(b, args[1]);
+  return callAir(m, b, Twine(fast ? "air.fast_" : "air.") + name, t, args);
+}
+
+Type *scalarIfWide(Type *t) { // see callAir
+  auto *v = dyn_cast<FixedVectorType>(t);
+  return v && v->getNumElements() > 4 ? v->getElementType() : t;
+}
+
 struct Float {
   unsigned bits, mant;
   int bias;
@@ -436,6 +458,10 @@ Value *integer(IRBuilder<> &b, Intrinsic::ID id, CallInst *c) {
     bool sg = id == Intrinsic::fptosi_sat;
     Type *rt = c->getType();
     unsigned rb = rt->getScalarSizeInBits();
+    if (rb == 32) { // what the GPU does, for every float
+      if (!t->getScalarType()->isFloatTy()) x = b.CreateFPExt(x, t->getWithNewType(b.getFloatTy()));
+      return callAir(*c->getModule(), b, (sg ? "air.convert.s." : "air.convert.u.") + typeName(scalarIfWide(rt)) + ".f", rt, {x});
+    }
     APInt lo = sg ? APInt::getSignedMinValue(rb) : APInt(rb, 0), hi = sg ? APInt::getSignedMaxValue(rb) : APInt::getMaxValue(rb);
     auto fp = [&](const APInt &v) {
       APFloat f(t->getScalarType()->getFltSemantics());
@@ -493,17 +519,54 @@ Value *maskCast(IRBuilder<> &b, BitCastInst *c) {
   return r;
 }
 
+// LLVM calls the conversion of NaN, and of what does not fit, undefined, and when it can see
+// such a value so is everything made from it: sinpi(NAN) would be 0. The GPU has results for
+// them, which are those of the saturating conversion, and OpenCL programs expect no worse.
+// Metal's compiler has the same habit, so a few functions also hide the value from it.
+void defineConversions(Module &m) {
+  for (Function &f : m) {
+    bool unseen = false;
+    for (const char *name : {"piArgReduction", "expm1"}) unseen |= f.getName().contains(name);
+    for (Instruction &i : make_early_inc_range(instructions(f))) {
+      if (auto *c = dyn_cast<CallInst>(&i); unseen && c && c->getCalledFunction() && c->getCalledFunction()->getName().contains("convert_")) {
+        Value *x = c->getArgOperand(0);
+        if (!x->getType()->isFPOrFPVectorTy()) continue;
+        c->setArgOperand(0, CallInst::Create(airFunction(m, "mcl.hide." + typeName(x->getType()), x->getType(), {x->getType()}, true), {x}, "", c->getIterator()));
+        continue;
+      }
+      unsigned bits = i.getType()->getScalarSizeInBits();
+      if (!isa<FPToSIInst, FPToUIInst>(i) || bits == 1 || bits > 32) continue;
+      IRBuilder<> b(&i);
+      Type *wide = i.getType()->getWithNewType(b.getInt32Ty());
+      Value *x = i.getOperand(0);
+      Value *r = b.CreateIntrinsic(isa<FPToSIInst>(i) ? Intrinsic::fptosi_sat : Intrinsic::fptoui_sat, {wide, x->getType()}, {x});
+      i.replaceAllUsesWith(b.CreateTrunc(r, i.getType()));
+      i.eraseFromParent();
+    }
+  }
+}
+
 bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
   // The kernel library's calls of Metal's math functions (tools/gen/gen_kernellib.py).
   for (Function &f : make_early_inc_range(m)) {
     StringRef name = f.getName();
     bool fast = name.starts_with("mcl.fast.") || (fast_math && name.starts_with("mcl.math."));
+    if (name.starts_with("mcl.hide.")) {
+      for (User *u : make_early_inc_range(f.users())) {
+        auto *c = cast<CallInst>(u);
+        IRBuilder<> b(c);
+        c->replaceAllUsesWith(hide(b, c->getArgOperand(0)));
+        c->eraseFromParent();
+      }
+      f.eraseFromParent();
+      continue;
+    }
     if (!name.consume_front("mcl.math.") && !name.consume_front("mcl.precise.") && !name.consume_front("mcl.fast.")) continue;
     name = name.rsplit('.').first;
     for (User *u : make_early_inc_range(f.users())) {
       auto *c = cast<CallInst>(u);
       IRBuilder<> b(c);
-      c->replaceAllUsesWith(callAir(m, b, Twine(fast ? "air.fast_" : "air.") + name, c->getType(), SmallVector<Value *, 2>(c->args())));
+      c->replaceAllUsesWith(callMath(m, b, name, fast, c->getType(), SmallVector<Value *, 3>(c->args())));
       c->eraseFromParent();
     }
     f.eraseFromParent();
@@ -564,7 +627,7 @@ bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
     case Intrinsic::powi: { // only for relaxed maths
       Value *n = b.CreateSIToFP(c->getArgOperand(1), t->getScalarType());
       if (auto *v = dyn_cast<FixedVectorType>(t)) n = b.CreateVectorSplat(v->getNumElements(), n);
-      r = callAir(m, b, "air.pow", t, {x, n});
+      r = callMath(m, b, "pow", false, t, {x, n});
       break;
     }
     case Intrinsic::sincos: {
@@ -580,7 +643,7 @@ bool lowerIntrinsics(Module &m, bool fast_math, std::string &why) {
     if (auto it = kMath.find(id); !r && it != kMath.end()) {
       bool fast = it->second.fast && t->getScalarType()->isFloatTy() && c->hasApproxFunc();
       SmallVector<Value *, 3> args(c->args());
-      r = callAir(m, b, Twine(fast ? "air.fast_" : "air.") + it->second.name, t, args);
+      r = callMath(m, b, it->second.name, fast, t, args);
       if (id == Intrinsic::round && !fast) r = copysign(b, r, x); // Metal's makes -0.25 a positive zero
     }
     if (auto it = kInt.find(id); !r && it != kInt.end()) {
