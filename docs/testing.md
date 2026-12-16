@@ -31,6 +31,16 @@ The program writes `summary.json` with the result of every subtest, and one log 
 
 Build the tests with llvm-mingw, for x86_64 or i686, against an import library from [`tests/wine/implib.sh`](../tests/wine/implib.sh). [`tests/wine/setup.sh`](../tests/wine/setup.sh) makes a prefix that uses a module from your build tree, without changing the Wine installation.
 
+## Our own tests
+
+| Test | What it checks |
+| --- | --- |
+| [`memory_types.c`](../tests/gpu/memory_types.c) | Private, local and constant variables that are accessed as another type, and `shuffle` |
+| [`folding.py`](../tests/gpu/folding.py) and `folding.c` | Built-in functions give the same result for constants, which the compiler evaluates, as for values it cannot see |
+| [`binary_update.c`](../tests/gpu/binary_update.c) | Programs from binaries |
+
+`METALCL_CALLS=1 METALCL_CACHE=0` makes any test use function calls in place of inlining, which otherwise only very large kernels do.
+
 ## Metal
 
 `tests/gpu/metal` holds programs that show faults in Metal without MetalCL. [The list of workarounds](decisions/0005-metal-workarounds.md) refers to them.

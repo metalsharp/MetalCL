@@ -874,19 +874,22 @@ void Lower::metadata() {
   opts->addOperand(MDNode::get(C, {str("air.compile.framebuffer_fetch_enable")}));
 }
 
-// The back end splits a vector of bytes in private memory into single bytes, which makes
-// `uchar16 t[4]` 2.6 times as slow as `uint4 t[4]`, unless both the variable and the access
-// are made of words. (It does not in other memory.)
+bool hasSmallParts(Type *t) {
+  if (auto *a = dyn_cast<ArrayType>(t)) return hasSmallParts(a->getElementType());
+  if (auto *s = dyn_cast<StructType>(t)) return any_of(s->elements(), hasSmallParts);
+  return !t->isPointerTy() && t->getScalarSizeInBits() < 32;
+}
+
+// Private variables that hold anything smaller than a word are declared as words, for two
+// reasons. Where one starts with a vector of bytes, the back end drops part of the index of
+// a single byte in it. And it splits such vectors into single bytes, so that `uchar16 t[4]`
+// is 2.5 times as slow as `uint4 t[4]`; for that, the access must be made of words too.
 void widenPrivateBytes(Function &f) {
   const DataLayout &dl = f.getDataLayout();
   for (Instruction &i : make_early_inc_range(instructions(f))) {
     if (auto *a = dyn_cast<AllocaInst>(&i)) {
-      Type *t = a->getAllocatedType();
-      while (auto *at = dyn_cast<ArrayType>(t)) t = at->getElementType();
-      if (auto *st = dyn_cast<StructType>(t); st && st->getNumElements() == 1) t = st->getElementType(0); // a union
-      uint64_t size = dl.getTypeAllocSize(a->getAllocatedType());
-      if (t->getScalarSizeInBits() >= 32 || t->getScalarSizeInBits() < 8 || size % 4 || a->isArrayAllocation()) continue;
-      a->setAllocatedType(ArrayType::get(Type::getInt32Ty(f.getContext()), size / 4));
+      if (a->isArrayAllocation() || !hasSmallParts(a->getAllocatedType())) continue;
+      a->setAllocatedType(ArrayType::get(Type::getInt32Ty(f.getContext()), divideCeil(dl.getTypeAllocSize(a->getAllocatedType()), 4)));
       a->setAlignment(std::max(a->getAlign(), Align(4)));
       continue;
     }
