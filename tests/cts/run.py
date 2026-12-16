@@ -66,7 +66,8 @@ def run(job, env, out, limit):
     res = {}
     if os.path.exists(js):
         try:
-            res = json.load(open(js)).get("results", {})
+            # On Windows the command line in it has backslashes that are not escaped.
+            res = json.loads(re.sub(r'^\s*"(cmd|args)":.*\n', "", open(js).read(), flags=re.M)).get("results", {})
         except ValueError:
             pass
     if not res:  # no summary was written: take it from the log
