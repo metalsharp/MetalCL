@@ -13,6 +13,7 @@
 #include <CL/cl_ext.h>
 #include <CL/cl_icd.h>
 #import <Metal/Metal.h>
+#include "../../../include/metalcl/client.h"
 #include "../compiler/abi.h"
 #include "../compiler/compiler.h"
 #include <array>
@@ -32,7 +33,12 @@
 
 namespace mcl {
 
-extern const void *g_dispatch;  // what new objects start with; the Wine client sets its own
+// client.mm
+extern mcl_client g_client;
+void *allocObject(size_t size);
+void freeObject(void *p, size_t size);
+id<MTLBuffer> visibleBuffer(id<MTLDevice> d, size_t size); // memory the program can be given a pointer to
+
 extern std::mutex g_lock;
 extern std::condition_variable g_changed; // an event completed
 
@@ -42,10 +48,12 @@ enum class Magic : uint32_t {
 };
 
 template <Magic M> struct Object {
-  const void *dispatch = g_dispatch;
+  const void *dispatch = g_client.dispatch;
   Magic magic = M;
   std::atomic<int32_t> refs{1};     // all references
   std::atomic<cl_uint> api_refs{1}; // what the application holds, and sees
+  static void *operator new(size_t n) { return allocObject(n); }
+  static void operator delete(void *p, size_t n) { freeObject(p, n); }
 };
 
 template <class T> bool valid(T *o) { return o && o->magic == T::kMagic; }
@@ -149,7 +157,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   void track(id<MTLAllocation> a);
   void untrack(id<MTLAllocation> a);
   void commitResidency();
-  id<MTLBuffer> staging(size_t size); // shared memory, recycled
+  id<MTLBuffer> staging(size_t size, bool visible = false); // shared memory, recycled
   void recycle(id<MTLBuffer> b);
   const Svm *findSvm(const void *p);
 };

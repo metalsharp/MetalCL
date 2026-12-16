@@ -574,7 +574,7 @@ API void *CL_API_CALL clEnqueueMapImage(cl_command_queue q, cl_mem m, cl_bool bl
     } else {
       Pitch t = tight(m, b);
       map.row_pitch = t.row, map.slice_pitch = b.layered_1d ? t.row : t.slice;
-      id<MTLBuffer> s = map.staging = q->context->staging(t.slice * b.r[2]);
+      id<MTLBuffer> s = map.staging = q->context->staging(t.slice * b.r[2], true);
       if (!s) return fail(CL_MAP_FAILURE);
       map.ptr = s.contents;
       auto *ptr = (uint8_t *)map.ptr;

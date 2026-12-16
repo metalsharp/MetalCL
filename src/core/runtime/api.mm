@@ -29,11 +29,4 @@ void *CL_API_CALL clGetExtensionFunctionAddress(const char *name) {
   return nullptr;
 }
 
-__attribute__((constructor)) static void init() { g_dispatch = kTable; }
-
-// For the Wine client: objects made from now on start with its dispatch table instead, so
-// that a Windows ICD loader can call through them. Returns this library's own.
-API const void *mcl_set_dispatch(const void *table) {
-  if (table) g_dispatch = table;
-  return kTable;
-}
+__attribute__((constructor)) static void init() { g_client.dispatch = kTable; }

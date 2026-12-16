@@ -40,7 +40,7 @@ static bool allocate(cl_mem m, void *host_ptr) {
     if (m->buffer) m->offset = p - start;
     else m->shadow = true;
   }
-  if (!m->buffer) m->buffer = [d newBufferWithLength:(m->size + 15) & ~size_t(15) options:kOptions];
+  if (!m->buffer) m->buffer = visibleBuffer(d, m->size);
   if (!m->buffer) return false;
   m->owns = true;
   m->context->track(m->buffer);

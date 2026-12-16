@@ -6,7 +6,6 @@
 
 namespace mcl {
 
-const void *g_dispatch = nullptr; // set by api.mm before anything else runs
 
 // Kept in step with the compiler's own list (compiler/frontend.cc).
 const char kDeviceExtensions[] =

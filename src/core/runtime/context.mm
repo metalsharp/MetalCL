@@ -23,7 +23,13 @@ void _cl_context::commitResidency() {
 }
 
 // Staging buffers come in powers of two, and a few are kept.
-id<MTLBuffer> _cl_context::staging(size_t size) {
+// `visible` ones go to the program; in a 32-bit one they are not pooled, for address space.
+id<MTLBuffer> _cl_context::staging(size_t size, bool visible) {
+  if (visible && g_client.alloc) {
+    id<MTLBuffer> b = visibleBuffer(mtl(), size);
+    if (b) track(b);
+    return b;
+  }
   size = std::max<size_t>(size, 4096);
   size = size <= (64 << 20) ? size_t(1) << (64 - __builtin_clzll(size - 1)) : (size + 0xffff) & ~size_t(0xffff);
   {
@@ -40,6 +46,7 @@ id<MTLBuffer> _cl_context::staging(size_t size) {
   return b;
 }
 void _cl_context::recycle(id<MTLBuffer> b) {
+  if (g_client.alloc && (uintptr_t)b.contents >> 32 == 0) return untrack(b);
   std::lock_guard l(pool_lock);
   if (pool_bytes + b.length > (256 << 20)) return untrack(b);
   pool.insert({b.length, b}), pool_bytes += b.length;

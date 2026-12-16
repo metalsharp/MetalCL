@@ -461,6 +461,11 @@ API cl_kernel CL_API_CALL clCloneKernel(cl_kernel s, cl_int *err) {
 API cl_int CL_API_CALL clRetainKernel(cl_kernel k) { return retainApi(k, CL_INVALID_KERNEL); }
 API cl_int CL_API_CALL clReleaseKernel(cl_kernel k) { return releaseApi(k, CL_INVALID_KERNEL); }
 
+template <class T> static T readHandle(const void *v) {
+  uintptr_t h = 0;
+  if (v) memcpy(&h, v, g_client.pointer_size);
+  return (T)h;
+}
 API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const void *v) {
   if (!valid(k)) return CL_INVALID_KERNEL;
   if (i >= k->args.size()) return CL_INVALID_ARG_INDEX;
@@ -478,8 +483,8 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
     n.local = size; // zero is valid since 3.1
     break;
   case ArgKind::Sampler: {
-    if (size != sizeof(cl_sampler)) return CL_INVALID_ARG_SIZE;
-    cl_sampler s = v ? *(const cl_sampler *)v : nullptr;
+    if (size != g_client.pointer_size) return CL_INVALID_ARG_SIZE;
+    auto s = readHandle<cl_sampler>(v);
     if (!valid(s)) return CL_INVALID_SAMPLER;
     n.sampler = Ref<_cl_sampler>(s);
     break;
@@ -487,8 +492,8 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
   case ArgKind::Global:
   case ArgKind::Constant:
   case ArgKind::Image: {
-    if (size != sizeof(cl_mem)) return CL_INVALID_ARG_SIZE;
-    cl_mem m = v ? *(const cl_mem *)v : nullptr;
+    if (size != g_client.pointer_size) return CL_INVALID_ARG_SIZE;
+    auto m = readHandle<cl_mem>(v);
     if (a.kind == ArgKind::Image) {
       if (!v) return CL_INVALID_ARG_VALUE;
       if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
