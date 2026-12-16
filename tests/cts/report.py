@@ -7,9 +7,10 @@ Every test that did not pass needs a reason below. Without one, nothing is writt
 """
 import argparse, json, re, sys
 
-# suite, test, whether it may fail, reason. The first match counts.
+# suite, test, whether it may fail, reason, and optionally the runs it applies to (a pattern for
+# their titles; without one, all). The first match counts.
 WHY = [
-    (r"printf", r"int", True, "Windows only. The test expects `%06.5i` to pad with spaces, as C says, and compares with what the C library prints. Wine's pads with zeros. MetalCL's output is right."),
+    (r"printf", r"int", True, "Windows only. The test expects `%06.5i` to pad with spaces, as C says, and compares with what the C library prints. Wine's pads with zeros. MetalCL's output is right.", r".*Wine.*"),
     (r"images/(clCopyImage|clReadWriteImage|kernel_read_write)#4", r".*", False, "Mipmapped images (`cl_khr_mipmap_image`)"),
     (r"images/.*", r".*_CL_(UNORM_SHORT_5[56]5|UNORM_SHORT_555|UNORM_INT_?(2_)?101010.*|UN\w+_INT1[024]X\d_EXT|UNORM_INT24)", False, "Optional pixel formats: 565, 555, 101010, 10X6, 12X4, 14X2 and INT24"),
     (r"images/kernel_read_write.*", r"(cl_image_requirements|clGetImageReq|image2d_from|memInfo_image_from|imageInfo_image_from|image_from|cl_ext_image).*", False, "`cl_ext_image_requirements_info`, `cl_ext_image_from_buffer`, `cl_ext_image_raw10_raw12`"),
@@ -33,13 +34,14 @@ WHY = [
     (r"api", r"negative_enqueue_map_image", False, "Needs several devices, multi-sampled images shared with OpenGL, or a missing compiler"),
     (r"extensions/.*", r".*", False, "Extensions that are not supported"),
     (r".*", r".*(svm|SVM).*", False, "Shared virtual memory: 32-bit programs"),
+    (r"api|basic|compiler", r".*", False, "Tests that need OpenCL C source, which the test suite skips when it gives programs as SPIR-V. They run, and pass, in the macOS run.", r".*SPIR-V.*"),
 ]
-WHY = [(re.compile(a), re.compile(b), c, d) for a, b, c, d in WHY]
+WHY = [(re.compile(w[0]), re.compile(w[1]), w[2], w[3], re.compile(w[4] if len(w) > 4 else ".*")) for w in WHY]
 
 
-def reason(suite, test, result):
-    for s, t, may_fail, text in WHY:
-        if s.fullmatch(suite) and t.fullmatch(test) and may_fail == (result != "skip"):
+def reason(title, suite, test, result):
+    for s, t, may_fail, text, runs in WHY:
+        if runs.fullmatch(title) and s.fullmatch(suite) and t.fullmatch(test) and may_fail == (result != "skip"):
             return text
 
 
@@ -63,7 +65,7 @@ def main():
                 row[k] += 1
                 if v == "pass":
                     continue
-                w = reason(suite, test, v)
+                w = reason(title, suite, test, v)
                 if not w:
                     unexplained.append(f"{title}: {suite} {test}: {v}")
                 else:
