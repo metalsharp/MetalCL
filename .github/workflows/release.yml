@@ -110,6 +110,24 @@ jobs:
             exit 1
           fi
 
+      - name: Check with Gatekeeper
+        if: env.METALCL_SIGN_IDENTITY != ''
+        run: |
+          set -euo pipefail
+          # Every Mach-O file must count as notarized on its own, as when it is downloaded: Apple's tickets reach
+          # Gatekeeper's online lookup within minutes. Gatekeeper keeps the tickets it has fetched, which can hide a
+          # universal file whose architectures have only separate tickets, so the macOS package (sorted first) goes first.
+          find "$RUNNER_TEMP/out/stage" -type f -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print | sort > "$RUNNER_TEMP/macho.txt"
+          for try in $(seq 1 20); do
+            bad=0
+            while IFS= read -r f; do
+              spctl -a -vv -t open --context context:primary-signature "$f" 2>&1 | grep -q '^source=Notarized Developer ID' || { bad=1; echo "not yet: ${f#"$RUNNER_TEMP/out/stage/"}"; }
+            done < "$RUNNER_TEMP/macho.txt"
+            test $bad = 0 && { echo "Gatekeeper accepts all $(wc -l < "$RUNNER_TEMP/macho.txt" | tr -d ' ') files"; exit 0; }
+            sleep 30
+          done
+          exit 1
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

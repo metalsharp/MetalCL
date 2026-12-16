@@ -15,7 +15,7 @@ test -n "$VERSION"
 BUILD=${BUILD:-$ROOT/build}
 "$ROOT/scripts/build.sh" "$TOOLCHAIN" "$BUILD"
 
-sign() {
+sign() { # [-i IDENTIFIER] FILE
     if test -n "${METALCL_SIGN_IDENTITY:-}"; then
         codesign -f --options runtime --timestamp -s "$METALCL_SIGN_IDENTITY" ${METALCL_SIGN_KEYCHAIN:+--keychain "$METALCL_SIGN_KEYCHAIN"} "$@"
     else codesign -f -s - "$@"; fi
@@ -47,7 +47,14 @@ for arch in x86_64 arm64; do
     cp "$ROOT/scripts/install-wine.sh" "$w/"
     cp "$ROOT/docs/using-wine.md" "$w/README.md"
     common "$w"
-    for f in "$w/wine-$arch"/*-unix/*; do strip -x "$f" 2>/dev/null; sign "$f"; done
+    # Their own identifier gives the Wine copies code hashes of their own. Otherwise each is the same code as one
+    # architecture of the macOS package's universal library, and Apple's notarization then issues a ticket for each
+    # architecture on its own, which Gatekeeper does not accept for the universal file once it is downloaded.
+    for f in "$w/wine-$arch"/*-unix/*; do
+        strip -x "$f" 2>/dev/null
+        b=${f##*/}
+        sign -i "com.metalsharp.metalcl.wine-$arch.${b%.*}" "$f"
+    done
 done
 
 cd "$OUT/stage"
