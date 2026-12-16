@@ -28,16 +28,16 @@ case ${1:-} in
 '' | -h | --help) sed -n '2,11s/^# \{0,1\}//p' "$self"; exit 2 ;;
 --relink)
     target=${2:?usage: metalcl-run --relink FILE|APP}
-    entitlements=$(mktemp -t metalcl)
-    trap 'rm -f "$entitlements"' EXIT
+    entitlements=$(mktemp -t metalcl) list=
+    trap 'rm -f "$entitlements" ${list:+"$list"}' EXIT
+    trap 'exit 130' INT TERM HUP
     codesign -d --entitlements "$entitlements" --xml "$target" 2>/dev/null || :
     if test -d "$target"; then
         list=$(mktemp -t metalcl)
         find "$target" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) | while IFS= read -r f; do
             if relink "$f" >&2; then codesign -f -s - "$f" 2>/dev/null; echo "$f"; fi
         done > "$list"
-        test -s "$list" || { echo "nothing in $target uses Apple's OpenCL" >&2; rm -f "$list"; exit 1; }
-        rm -f "$list"
+        test -s "$list" || { echo "nothing in $target uses Apple's OpenCL" >&2; exit 1; }
     else
         relink "$target" || { echo "$target does not use Apple's OpenCL" >&2; exit 1; }
     fi
