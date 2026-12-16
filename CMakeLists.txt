@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MetalCL VERSION 0.1.0 LANGUAGES C CXX OBJCXX ASM)
+project(MetalCL VERSION 1.0.0 LANGUAGES C CXX OBJCXX ASM)
 
 # One architecture per build directory: -DCMAKE_OSX_ARCHITECTURES=arm64 or x86_64, with
 # -DMETALCL_LLVM pointing at LLVM and Clang 23 for that architecture. scripts/build.sh
