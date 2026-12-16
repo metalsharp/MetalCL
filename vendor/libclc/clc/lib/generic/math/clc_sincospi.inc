@@ -24,12 +24,19 @@ __clc_sincospi(__CLC_GENTYPE x, __private __CLC_GENTYPE *cos_out) {
   __CLC_S_GENTYPE odd = __CLC_CONVERT_S_GENTYPE((n & 1) != 0);
   __CLC_GENTYPE s = odd ? eval.cos : eval.sin;
 
-  __CLC_S_GENTYPE sin_val = __CLC_AS_S_GENTYPE(s) ^ flip ^
+  // MetalCL: sinpi(+-n) is +-0 and cospi(n + 1/2) is +0, whatever n is.
+  __CLC_S_GENTYPE sin_flip =
+      flip & (__CLC_CONVERT_S_GENTYPE(s != __CLC_FP_LIT(0.0))
+                  ? __CLC_GENTYPE_S_SIGNBIT
+                  : (__CLC_S_GENTYPE)0);
+  __CLC_S_GENTYPE sin_val = __CLC_AS_S_GENTYPE(s) ^ sin_flip ^
                             (__CLC_AS_S_GENTYPE(absx) ^ __CLC_AS_S_GENTYPE(x));
 
   __CLC_GENTYPE c = odd ? -eval.sin : eval.cos;
-  *cos_out =
-      __CLC_AS_GENTYPE(__CLC_CONVERT_S_GENTYPE(__CLC_AS_S_GENTYPE(c) ^ flip));
+  c = __CLC_AS_GENTYPE(__CLC_CONVERT_S_GENTYPE(__CLC_AS_S_GENTYPE(c) ^ flip));
+  *cos_out = __CLC_CONVERT_S_GENTYPE(c == __CLC_FP_LIT(0.0))
+                 ? (__CLC_GENTYPE)__CLC_FP_LIT(0.0)
+                 : c;
   return __CLC_AS_GENTYPE(sin_val);
 }
 

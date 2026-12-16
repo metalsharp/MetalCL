@@ -14,73 +14,9 @@
 #include "clc/relational/clc_isnan.h"
 #include "clc/shared/clc_clamp.h"
 
+// MetalCL: the compiler expands it. libclc's own integer code overflowed for large n.
 _CLC_DEF _CLC_OVERLOAD float __clc_ldexp(float x, int n) {
-
-  if (__clc_denormals_are_zero_fp32()) {
-    // This treats subnormals as zeros
-    int i = __clc_as_int(x);
-    int e = (i >> 23) & 0xff;
-    int m = i & 0x007fffff;
-    int s = i & 0x80000000;
-    int v = __clc_add_sat(e, n);
-    v = __clc_clamp(v, 0, 0xff);
-    int mr = (e == 0 || v == 0 || v == 0xff) ? 0 : m;
-    int c = e == 0xff;
-    mr = c ? m : mr;
-    int er = c ? e : v;
-    er = e ? er : e;
-    return __clc_as_float(s | (er << 23) | mr);
-  }
-
-  /* supports denormal values */
-  const int multiplier = 24;
-  float val_f;
-  uint val_ui;
-  uint sign;
-  int exponent;
-  val_ui = __clc_as_uint(x);
-  sign = val_ui & 0x80000000;
-  val_ui = val_ui & 0x7fffffff; /* remove the sign bit */
-  int val_x = val_ui;
-
-  exponent = val_ui >> 23; /* get the exponent */
-  int dexp = exponent;
-
-  /* denormal support */
-  int fbh =
-      127 -
-      (__clc_as_uint((float)(__clc_as_float(val_ui | 0x3f800000) - 1.0f)) >>
-       23);
-  int dexponent = 25 - fbh;
-  uint dval_ui = (((val_ui << fbh) & 0x007fffff) | (dexponent << 23));
-  int ex = dexponent + n - multiplier;
-  dexponent = ex;
-  uint val = sign | (ex << 23) | (dval_ui & 0x007fffff);
-  int ex1 = dexponent + multiplier;
-  ex1 = -ex1 + 25;
-  dval_ui = (((dval_ui & 0x007fffff) | 0x800000) >> ex1);
-  dval_ui = dexponent > 0 ? val : dval_ui;
-  dval_ui = dexponent > 254 ? 0x7f800000 : dval_ui; /*overflow*/
-  dval_ui = dexponent < -multiplier ? 0 : dval_ui;  /*underflow*/
-  dval_ui = dval_ui | sign;
-  val_f = __clc_as_float(dval_ui);
-
-  exponent += n;
-
-  val = sign | (exponent << 23) | (val_ui & 0x007fffff);
-  ex1 = exponent + multiplier;
-  ex1 = -ex1 + 25;
-  val_ui = (((val_ui & 0x007fffff) | 0x800000) >> ex1);
-  val_ui = exponent > 0 ? val : val_ui;
-  val_ui = exponent > 254 ? 0x7f800000 : val_ui; /*overflow*/
-  val_ui = exponent < -multiplier ? 0 : val_ui;  /*underflow*/
-  val_ui = val_ui | sign;
-
-  val_ui = dexp == 0 ? dval_ui : val_ui;
-  val_f = __clc_as_float(val_ui);
-
-  val_f = (__clc_isnan(x) || __clc_isinf(x) || val_x == 0) ? x : val_f;
-  return val_f;
+  return __builtin_ldexpf(x, n);
 }
 
 #ifdef cl_khr_fp64

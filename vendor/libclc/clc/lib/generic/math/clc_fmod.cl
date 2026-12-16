@@ -15,52 +15,40 @@
 #include <clc/math/clc_trunc.h>
 #include <clc/math/math.h>
 #include <clc/shared/clc_max.h>
+#include <clc/shared/clc_min.h>
 
+// MetalCL: in integers, for subnormals, and eight bits of the quotient at a time.
 _CLC_DEF _CLC_OVERLOAD float __clc_fmod(float x, float y) {
-  int ux = __clc_as_int(x);
-  int ax = ux & EXSIGNBIT_SP32;
-  float xa = __clc_as_float(ax);
-  int sx = ux ^ ax;
-  int ex = ax >> EXPSHIFTBITS_SP32;
+  uint ux = __clc_as_uint(x), ax = ux & EXSIGNBIT_SP32;
+  uint ay = __clc_as_uint(y) & EXSIGNBIT_SP32;
+  if (ax >= PINFBITPATT_SP32 || ay > PINFBITPATT_SP32 || ay == 0)
+    return __clc_as_float(QNANBITPATT_SP32);
+  if (ax < ay)
+    return x;
 
-  int uy = __clc_as_int(y);
-  int ay = uy & EXSIGNBIT_SP32;
-  float ya = __clc_as_float(ay);
-  int ey = ay >> EXPSHIFTBITS_SP32;
+  int ex = ax >> EXPSHIFTBITS_SP32, ey = ay >> EXPSHIFTBITS_SP32;
+  uint mx = ax & MANTBITS_SP32, my = ay & MANTBITS_SP32;
+  if (ex)
+    mx |= IMPBIT_SP32;
+  else
+    ex = 1;
+  if (ey)
+    my |= IMPBIT_SP32;
+  else
+    ey = 1;
 
-  float xr = __clc_as_float(0x3f800000 | (ax & 0x007fffff));
-  float yr = __clc_as_float(0x3f800000 | (ay & 0x007fffff));
-  int c;
-  int k = ex - ey;
+  mx %= my;
+  for (int k = ex - ey; k > 0 && mx; k -= 8)
+    mx = (mx << __clc_min(k, 8)) % my;
+  if (!mx)
+    return __clc_as_float(ux & SIGNBIT_SP32);
 
-  while (k > 0) {
-    c = xr >= yr;
-    xr -= c ? yr : 0.0f;
-    xr += xr;
-    --k;
-  }
-
-  c = xr >= yr;
-  xr -= c ? yr : 0.0f;
-
-  int lt = ex < ey;
-
-  xr = lt ? xa : xr;
-  yr = lt ? ya : yr;
-
-  float s = __clc_as_float(ey << EXPSHIFTBITS_SP32);
-  xr *= lt ? 1.0f : s;
-
-  c = ax == ay;
-  xr = c ? 0.0f : xr;
-
-  xr = __clc_as_float(sx ^ __clc_as_int(xr));
-
-  c = ax > PINFBITPATT_SP32 | ay > PINFBITPATT_SP32 | ax == PINFBITPATT_SP32 |
-      ay == 0;
-  xr = c ? __clc_as_float(QNANBITPATT_SP32) : xr;
-
-  return xr;
+  // mx * 2^(ey - 150)
+  int shift = __clc_min((int)__clc_clz(mx) - 8, ey - 1);
+  mx <<= shift;
+  ey -= shift;
+  uint r = mx & IMPBIT_SP32 ? (mx & MANTBITS_SP32) | (ey << EXPSHIFTBITS_SP32) : mx;
+  return __clc_as_float((ux & SIGNBIT_SP32) | r);
 }
 
 #define __CLC_FLOAT_ONLY

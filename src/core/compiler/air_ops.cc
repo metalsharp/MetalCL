@@ -246,17 +246,28 @@ Value *copysign(IRBuilder<> &b, Value *mag, Value *sgn) {
   return b.CreateBitCast(b.CreateOr(m, b.CreateAnd(b.CreateBitCast(sgn, f.it), f.k(f.sign()))), mag->getType());
 }
 
+// Rounds once: the steps before the last are exact, or the result is zero or infinite anyway.
 Value *ldexp(IRBuilder<> &b, Value *x, Value *n) {
   Type *t = x->getType(), *nt = n->getType();
+  if (t->getScalarType()->isHalfTy()) {
+    Value *lo = ConstantInt::getSigned(nt, -60), *hi = ConstantInt::get(nt, 60);
+    n = b.CreateSelect(b.CreateICmpSLT(n, lo), lo, n);
+    n = b.CreateSelect(b.CreateICmpSGT(n, hi), hi, n);
+    return b.CreateFPTrunc(ldexp(b, b.CreateFPExt(x, t->getWithNewType(b.getFloatTy())), n), t);
+  }
   Float f(t);
-  int lim = 3 * (f.bias - 1);
-  Value *lo = ConstantInt::getSigned(nt, -lim), *hi = ConstantInt::get(nt, lim);
-  n = b.CreateSelect(b.CreateICmpSLT(n, lo), lo, n);
-  n = b.CreateSelect(b.CreateICmpSGT(n, hi), hi, n);
-  n = b.CreateSExtOrTrunc(n, f.it);
-  auto pow2 = [&](Value *k) { return b.CreateBitCast(b.CreateShl(b.CreateAdd(k, f.k(f.bias)), f.k(f.mant)), t); };
-  Value *k1 = b.CreateSDiv(n, f.k(3)), *r = b.CreateSub(n, k1), *k2 = b.CreateSDiv(r, f.k(2)), *k3 = b.CreateSub(r, k2);
-  return b.CreateFMul(b.CreateFMul(b.CreateFMul(x, pow2(k1)), pow2(k2)), pow2(k3));
+  auto k = [&](int v) { return ConstantInt::getSigned(nt, v); };
+  const int top = f.bias, bottom = 1 - f.bias, down = bottom + f.mant + 1;
+  for (int step = 0; step < 2; step++) {
+    Value *over = b.CreateICmpSGT(n, k(top)), *under = b.CreateICmpSLT(n, k(bottom));
+    Value *scaled = b.CreateSelect(under, b.CreateFMul(x, ConstantFP::get(t, std::ldexp(1.0, down))), x);
+    x = b.CreateSelect(over, b.CreateFMul(x, ConstantFP::get(t, std::ldexp(1.0, top))), scaled);
+    n = b.CreateSelect(over, b.CreateSub(n, k(top)), b.CreateSelect(under, b.CreateSub(n, k(down)), n));
+  }
+  n = b.CreateSelect(b.CreateICmpSLT(n, k(bottom)), k(bottom), n);
+  n = b.CreateSelect(b.CreateICmpSGT(n, k(top)), k(top), n);
+  Value *bits = b.CreateShl(b.CreateAdd(b.CreateSExtOrTrunc(n, f.it), f.k(f.bias)), f.k(f.mant));
+  return b.CreateFMul(x, b.CreateBitCast(bits, t));
 }
 
 Value *frexp(IRBuilder<> &b, Value *x, StructType *st) {
@@ -481,6 +492,7 @@ bool lowerIntrinsics(Module &m, std::string &why) {
       bool fast = it->second.fast && t->getScalarType()->isFloatTy() && c->hasApproxFunc();
       SmallVector<Value *, 3> args(c->args());
       r = callAir(m, b, Twine(fast ? "air.fast_" : "air.") + it->second.name, t, args);
+      if (id == Intrinsic::round && !fast) r = copysign(b, r, x); // Metal's makes -0.25 a positive zero
     }
     if (auto it = kInt.find(id); !r && it != kInt.end()) {
       SmallVector<Value *, 2> args(c->args());

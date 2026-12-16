@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "clc/clc_convert.h"
 #include "clc/internal/clc.h"
 
 #define __CLC_BODY "clc_rsqrt.inc"
