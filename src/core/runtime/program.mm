@@ -395,11 +395,14 @@ API cl_int CL_API_CALL clGetProgramInfo(cl_program p, cl_program_info q, size_t 
     for (size_t k = 0; k < n; k++) if (auto *dst = ((unsigned char **)value)[k]) memcpy(dst, b.data(), b.size());
     return CL_SUCCESS;
   }
-  case CL_PROGRAM_NUM_KERNELS: return p->exe ? i.put<size_t>(p->exe->program.kernels.size()) : CL_INVALID_PROGRAM_EXECUTABLE;
+  case CL_PROGRAM_NUM_KERNELS:
+    return p->exe ? i.put<size_t>(std::count_if(p->exe->program.kernels.begin(), p->exe->program.kernels.end(), [](auto &k) { return !k.block; }))
+                  : CL_INVALID_PROGRAM_EXECUTABLE;
   case CL_PROGRAM_KERNEL_NAMES: {
     if (!p->exe) return CL_INVALID_PROGRAM_EXECUTABLE;
     std::string s;
-    for (auto &k : p->exe->program.kernels) s += (s.empty() ? "" : ";") + k.name;
+    for (auto &k : p->exe->program.kernels)
+      if (!k.block) s += (s.empty() ? "" : ";") + k.name;
     return i.put(s);
   }
   case CL_PROGRAM_SCOPE_GLOBAL_CTORS_PRESENT: case CL_PROGRAM_SCOPE_GLOBAL_DTORS_PRESENT: return i.put<cl_bool>(CL_FALSE);
@@ -421,6 +424,8 @@ API cl_int CL_API_CALL clGetProgramBuildInfo(cl_program p, cl_device_id d, cl_pr
 }
 
 // --- Kernels ---------------------------------------------------------------------------
+
+id<MTLComputePipelineState> mcl::kernelPipeline(Executable &x, const KernelInfo &k, std::string &err) { return pipeline(x, k, err); }
 
 static cl_kernel makeKernel(cl_program p, const KernelInfo &info, cl_int &err) {
   std::string why;
@@ -446,7 +451,7 @@ API cl_kernel CL_API_CALL clCreateKernel(cl_program p, const char *name, cl_int 
   if (!name) return fail(CL_INVALID_VALUE);
   if (!p->exe) return fail(CL_INVALID_PROGRAM_EXECUTABLE);
   for (auto &k : p->exe->program.kernels)
-    if (k.name == name) @autoreleasepool {
+    if (k.name == name && !k.block) @autoreleasepool {
       cl_int e;
       cl_kernel r = makeKernel(p, k, e);
       if (err) *err = e;
@@ -457,13 +462,15 @@ API cl_kernel CL_API_CALL clCreateKernel(cl_program p, const char *name, cl_int 
 API cl_int CL_API_CALL clCreateKernelsInProgram(cl_program p, cl_uint n, cl_kernel *out, cl_uint *count) {
   if (!valid(p)) return CL_INVALID_PROGRAM;
   if (!p->exe) return CL_INVALID_PROGRAM_EXECUTABLE;
-  auto &v = p->exe->program.kernels;
+  std::vector<const KernelInfo *> v; // a block's kernel is enqueue_kernel's
+  for (auto &k : p->exe->program.kernels)
+    if (!k.block) v.push_back(&k);
   if (out && n < v.size()) return CL_INVALID_VALUE;
   if (count) *count = v.size();
   @autoreleasepool {
     for (size_t i = 0; out && i < v.size(); i++) {
       cl_int e;
-      if (!(out[i] = makeKernel(p, v[i], e))) return e;
+      if (!(out[i] = makeKernel(p, *v[i], e))) return e;
     }
   }
   return CL_SUCCESS;
@@ -507,6 +514,14 @@ API cl_int CL_API_CALL clSetKernelArg(cl_kernel k, cl_uint i, size_t size, const
     auto s = readHandle<cl_sampler>(v);
     if (!valid(s)) return CL_INVALID_SAMPLER;
     n.sampler = Ref<_cl_sampler>(s);
+    break;
+  }
+  case ArgKind::Queue: {
+    if (size != g_client.pointer_size) return CL_INVALID_ARG_SIZE;
+    auto q = readHandle<cl_command_queue>(v);
+    if (!valid(q) || !q->onDevice()) return CL_INVALID_DEVICE_QUEUE;
+    n.device_queue = q->records;
+    n.address = q->records.gpuAddress;
     break;
   }
   case ArgKind::Global:
@@ -673,7 +688,7 @@ static cl_int checkRange(cl_kernel k, cl_device_id d, cl_uint dims, const size_t
 }
 
 API cl_int CL_API_CALL clGetKernelSuggestedLocalWorkSize(cl_command_queue q, cl_kernel k, cl_uint dims, const size_t *off, const size_t *global, size_t *out) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(k)) return CL_INVALID_KERNEL;
   if (k->program->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
   if (!out) return CL_INVALID_VALUE;
@@ -693,7 +708,7 @@ API cl_int CL_API_CALL clGetKernelSuggestedLocalWorkSize(cl_command_queue q, cl_
 
 cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const size_t *off, const size_t *global, const size_t *local, cl_uint n, const cl_event *list,
                           cl_event *ev, cl_command_type type) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(k)) return CL_INVALID_KERNEL;
   if (k->program->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
   size_t g[3], o[3], l[3];
@@ -743,6 +758,11 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
   auto *c = q->context.get();
   e->keep.push_back(exe);
   bool prints = info.uses_printf, uniform = g[0] % gs[0] == 0 && g[1] % gs[1] == 0 && g[2] % gs[2] == 0;
+  bool enqueues = info.uses_enqueue;
+  if (enqueues) {
+    r->device_queue = defaultDeviceQueue(c);
+    e->hold = true; // what it enqueues runs before the commands after it
+  }
   MTLSize groups = MTLSizeMake(r->num_groups[0], r->num_groups[1], r->num_groups[2]);
   e->encode = [=, ep = e.get(), root = std::move(root)](Queue &mq) mutable -> cl_int {
     if (prints) {
@@ -755,6 +775,14 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
         auto *h = (const PrintfHeader *)pb.contents;
         printResults(exe->program, (const uint32_t *)(h + 1), std::min(h->cursor, h->capacity));
         c->recycle(pb);
+      };
+    }
+    if (enqueues) {
+      auto then = ep->finish;
+      cl_command_queue hq = ep->queue.get();
+      ep->finish = [=] {
+        if (then) then();
+        startChildren(ep, hq, exe);
       };
     }
     id<MTLComputeCommandEncoder> enc = mq.computeEncoder();

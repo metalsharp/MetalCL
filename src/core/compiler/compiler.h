@@ -11,7 +11,7 @@ namespace mcl {
 
 constexpr uint32_t kCompilerAbi = 1;
 
-enum class ArgKind : uint32_t { Pod, Global, Constant, Local, Image, Sampler, Unsupported };
+enum class ArgKind : uint32_t { Pod, Global, Constant, Local, Image, Sampler, Queue, Unsupported };
 
 struct KernelArg {
   ArgKind kind = ArgKind::Pod;
@@ -35,6 +35,8 @@ struct KernelInfo {
   uint32_t reqd_wg_size[3] = {}, wg_size_hint[3] = {};
   uint32_t reqd_sub_group_size = 0;
   bool uses_printf = false, uses_globals = false, uses_local = false;
+  bool uses_enqueue = false; // enqueue_kernel or enqueue_marker
+  bool block = false;        // a block's kernel, for enqueue_kernel: not the program's to show
 };
 
 // One printf call site. The kernel writes {total words, index, arguments...}.
@@ -55,6 +57,7 @@ struct Program {
   std::string globals;              // initial contents of program-scope variables
   std::vector<std::pair<uint64_t, uint64_t>> relocations; // globals[first] = address of globals + second
   std::vector<std::string> initializers, finalizers;      // kernels, from SPIR-V
+  std::vector<std::string> block_kernels;                 // by the number enqueue_kernel records
 };
 
 struct Result {

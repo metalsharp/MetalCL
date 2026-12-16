@@ -95,7 +95,9 @@ _CLC_DEF _CLC_OVERLOAD _CLC_CONST __CLC_DOUBLEN __clc_acospi(__CLC_DOUBLEN x) {
 
   __CLC_DOUBLEN z = 0.5 - __clc_mad(x, u, piinv * x);
 
-  return transform ? __clc_acospi_identity(x, r, u, z) : z;
+  z = transform ? __clc_acospi_identity(x, r, u, z) : z;
+  // MetalCL: for large negative x the polynomial overflowed, to infinity instead of NaN.
+  return y > 1.0 ? (__CLC_DOUBLEN)__builtin_nan("") : z;
 }
 
 #undef piinv

@@ -7,7 +7,8 @@ It compiles libclc's generic sources (vendor/libclc) and MetalCL's own
 (src/core/kernellib). A file of ours replaces the libclc file of the same name; EXCLUDE
 names the libclc files that ours replace under another name. Only compiles what changed.
 """
-import argparse, concurrent.futures, hashlib, os, struct, subprocess, sys
+import argparse
+import re, concurrent.futures, hashlib, os, struct, subprocess, sys
 
 import gen_kernellib
 
@@ -18,7 +19,7 @@ OURS = os.path.join(ROOT, "src", "core", "kernellib")
 FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-nostdlib", "-cl-no-stdinc",
          "-cl-std=CL3.1", "-Xclang", "-cl-ext=-all,+cl_clang_storage_class_specifiers,+__cl_clang_function_pointers,+__cl_clang_function_scope_local_variables,+cl_khr_fp16,"
          "+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,+cl_khr_local_int32_base_atomics,"
-         "+cl_khr_local_int32_extended_atomics,"
+         "+cl_khr_local_int32_extended_atomics,+cl_khr_fp64,+__opencl_c_fp64,"
          "+cl_khr_3d_image_writes,+cl_khr_depth_images,+cl_khr_mipmap_image,+cl_khr_mipmap_image_writes,+cl_khr_subgroups,+cl_khr_subgroup_extended_types,"
          "+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_ballot,+cl_khr_subgroup_non_uniform_arithmetic,"
          "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_khr_subgroup_clustered_reduce,"
@@ -32,7 +33,18 @@ FLAGS = ["-x", "cl", "-emit-llvm", "-c", "--target=spir64-unknown-unknown", "-no
          "-I", os.path.join(CLC, "clc", "include"), "-I", os.path.join(CLC, "opencl", "include"), "-I", OURS]
 
 # Our files that need more of OpenCL C than the rest.
-FILE_FLAGS = {"pipe.cl": ["-Xclang", "-cl-ext=+__opencl_c_generic_address_space,+__opencl_c_pipes"]}
+FILE_FLAGS = {"pipe.cl": ["-Xclang", "-cl-ext=+__opencl_c_generic_address_space,+__opencl_c_pipes"],
+              "enqueue.cl": ["-Xclang", "-cl-ext=+__opencl_c_generic_address_space,+__opencl_c_device_enqueue,+__opencl_c_program_scope_global_variables"]}
+
+# A job's mark: keep only the functions on doubles.
+DOUBLE_ONLY = "--double-only"
+
+
+def on_doubles(name):
+    """Whether a mangled name has a double among its parameters: 'd' is double alone there."""
+    m = re.match(r"_Z(\d+)", name)
+    return bool(m) and "d" in name[m.end() + int(m.group(1)):]
+
 
 # Symbols in a piece of the library, roughly. A build loads only the pieces that it needs.
 PIECE = 48
@@ -66,8 +78,13 @@ def main():
         base = os.path.join(CLC, part, "lib", "generic")
         for f in sorted(walk(base)):
             rel = os.path.relpath(f, base)
-            if f.endswith(".cl") and os.path.basename(f) not in names and not ({rel, f"{part}/{rel}", rel.split("/")[0]} & EXCLUDE):
+            if not f.endswith(".cl"):
+                continue
+            if os.path.basename(f) not in names and not ({rel, f"{part}/{rel}", rel.split("/")[0]} & EXCLUDE):
                 jobs.append((f, extra))
+            elif rel.startswith("math/"):
+                # Ours replaces it for float and half, from Metal's functions; libclc's still does double.
+                jobs.append((f, [*extra, DOUBLE_ONLY]))
 
     # Any header change rebuilds everything; a source only itself.
     common = hashlib.sha256(" ".join(FLAGS).encode())
@@ -78,6 +95,8 @@ def main():
 
     def compile(job):
         f, extra = job
+        double_only = DOUBLE_ONLY in extra
+        extra = [e for e in extra if e != DOUBLE_ONLY]
         key = hashlib.sha256(common + " ".join(extra).encode() + f.encode() + open(f, "rb").read()).hexdigest()[:24]
         out = os.path.join(work, key + ".bc")
         if not os.path.exists(out):
@@ -90,6 +109,20 @@ def main():
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode:
                 return f, None, r.stderr
+            if double_only:
+                names = subprocess.run([tool("llvm-nm"), "--defined-only", "--extern-only", "--format=just-symbols", out + ".tmp"],
+                                       capture_output=True, text=True, check=True).stdout.split()
+                drop = [n for n in names if n.startswith("_Z") and not on_doubles(n)]
+                if drop:
+                    r = subprocess.run([tool("llvm-extract"), "--delete", *(f"--func={n}" for n in drop), out + ".tmp", "-o", out + ".x"],
+                                       capture_output=True, text=True)
+                    if r.returncode:
+                        return f, None, r.stderr
+                    r = subprocess.run([tool("opt"), "-passes=globaldce,strip-dead-prototypes", out + ".x", "-o", out + ".tmp"],
+                                       capture_output=True, text=True)
+                    os.unlink(out + ".x")
+                    if r.returncode:
+                        return f, None, r.stderr
             os.rename(out + ".tmp", out)
         return f, out, ""
 

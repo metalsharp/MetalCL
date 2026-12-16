@@ -241,6 +241,7 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
       c->t_start = std::max(start ? start : now(), c->t_submit);
       c->t_end = std::max(end, c->t_start);
       if (c->finish && status == CL_COMPLETE) c->finish();
+      if (c->deferred) continue; // completed by what finish() started (enqueue.mm)
       setStatus(c.get(), status, calls);
     }
     f->commands.clear();
@@ -374,7 +375,7 @@ cl_int wait(const Event &e) {
   std::unique_lock l(g_lock);
   while (!e->done()) {
     auto b = e->batch;
-    if (b) {
+    if (b && !b->completed) {
       cl_command_queue q = e->queue.get();
       if (!b->committed) commit(q);
       l.unlock();
@@ -395,6 +396,7 @@ void finishQueue(cl_command_queue q) {
     {
       std::lock_guard l(g_lock);
       if (!q->waiting.empty()) last = q->waiting.back();
+      else if (q->holding && !q->holding->done()) last = q->holding; // a kernel's children still running
       else if (q->open) commit(q);
       if (!last && q->in_flight.empty()) return;
       if (!last) b = q->in_flight.back();
@@ -429,6 +431,7 @@ using namespace mcl;
 _cl_command_queue::~_cl_command_queue() {
   // Commands hold references, so nothing is pending. An open batch can only be empty.
   endEncoding();
+  if (onDevice()) dropDeviceQueue(this);
 }
 
 static cl_command_queue makeQueue(cl_context ctx, cl_device_id dev, cl_command_queue_properties props, cl_uint size,
@@ -438,7 +441,10 @@ static cl_command_queue makeQueue(cl_context ctx, cl_device_id dev, cl_command_q
   if (!valid(dev) || std::find(ctx->devices.begin(), ctx->devices.end(), dev) == ctx->devices.end()) return fail(CL_INVALID_DEVICE);
   const cl_command_queue_properties known = CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE | CL_QUEUE_ON_DEVICE | CL_QUEUE_ON_DEVICE_DEFAULT;
   if (props & ~known) return fail(CL_INVALID_VALUE);
-  if (props & (CL_QUEUE_ON_DEVICE | CL_QUEUE_ON_DEVICE_DEFAULT)) return fail(CL_INVALID_QUEUE_PROPERTIES);
+  if ((props & CL_QUEUE_ON_DEVICE_DEFAULT && !(props & CL_QUEUE_ON_DEVICE)) ||
+      (props & CL_QUEUE_ON_DEVICE && !(props & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE)))
+    return fail(CL_INVALID_VALUE);
+  if (props & CL_QUEUE_ON_DEVICE && size > kDeviceQueueMax) return fail(CL_INVALID_QUEUE_PROPERTIES);
   auto *q = new _cl_command_queue;
   q->context = Ref<_cl_context>(ctx);
   q->device = dev;
@@ -452,6 +458,11 @@ static cl_command_queue makeQueue(cl_context ctx, cl_device_id dev, cl_command_q
     [q->mtl addResidencySet:ctx->residency];
   }
   if (!q->mtl) return unref(q), fail(CL_OUT_OF_RESOURCES);
+  if (q->onDevice())
+    if (cl_int e = makeDeviceQueue(q, size)) {
+      q->props &= ~CL_QUEUE_ON_DEVICE; // was never one
+      return unref(q), fail(e);
+    }
   if (err) *err = CL_SUCCESS;
   return q;
 }
@@ -492,35 +503,43 @@ API cl_int CL_API_CALL clGetCommandQueueInfo(cl_command_queue q, cl_command_queu
   case CL_QUEUE_REFERENCE_COUNT: return i.put<cl_uint>(q->api_refs);
   case CL_QUEUE_PROPERTIES: return i.put(q->props);
   case CL_QUEUE_PROPERTIES_ARRAY: return i.list(q->properties);
-  case CL_QUEUE_SIZE: return CL_INVALID_COMMAND_QUEUE; // device queues only
-  case CL_QUEUE_DEVICE_DEFAULT: return i.put<cl_command_queue>(nullptr);
+  case CL_QUEUE_SIZE: return q->onDevice() ? i.put<cl_uint>(q->queue_size) : CL_INVALID_COMMAND_QUEUE;
+  case CL_QUEUE_DEVICE_DEFAULT: {
+    std::lock_guard l(q->context->device_lock);
+    return i.put<cl_command_queue>(q->context->default_device_queue);
+  }
   }
   return CL_INVALID_VALUE;
 }
 API cl_int CL_API_CALL clSetCommandQueueProperty(cl_command_queue q, cl_command_queue_properties p, cl_bool enable, cl_command_queue_properties *old) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (p & ~(cl_command_queue_properties)(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE)) return CL_INVALID_VALUE;
   finishQueue(q);
   if (old) *old = q->props;
   q->props = enable ? q->props | p : q->props & ~p;
   return CL_SUCCESS;
 }
-API cl_int CL_API_CALL clSetDefaultDeviceCommandQueue(cl_context c, cl_device_id d, cl_command_queue) {
-  return !valid(c) ? CL_INVALID_CONTEXT : !valid(d) ? CL_INVALID_DEVICE : CL_INVALID_OPERATION;
+API cl_int CL_API_CALL clSetDefaultDeviceCommandQueue(cl_context c, cl_device_id d, cl_command_queue q) {
+  if (!valid(c)) return CL_INVALID_CONTEXT;
+  if (!valid(d) || std::find(c->devices.begin(), c->devices.end(), d) == c->devices.end()) return CL_INVALID_DEVICE;
+  if (!valid(q) || !q->onDevice() || q->context.get() != c || q->device != d) return CL_INVALID_COMMAND_QUEUE;
+  std::lock_guard l(c->device_lock);
+  c->default_device_queue = q;
+  return CL_SUCCESS;
 }
 API cl_int CL_API_CALL clFlush(cl_command_queue q) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   @autoreleasepool { flush(q); }
   return CL_SUCCESS;
 }
 API cl_int CL_API_CALL clFinish(cl_command_queue q) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   @autoreleasepool { finishQueue(q); }
   return CL_SUCCESS;
 }
 
 static cl_int sync(cl_command_queue q, cl_command_type t, cl_uint n, const cl_event *list, cl_event *ev) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (cl_int e = checkWaitList(q->context.get(), n, list)) return e;
   @autoreleasepool { return submit(newCommand(q, t), n, list, ev); }
 }
@@ -529,7 +548,7 @@ API cl_int CL_API_CALL clEnqueueBarrierWithWaitList(cl_command_queue q, cl_uint 
 API cl_int CL_API_CALL clEnqueueMarker(cl_command_queue q, cl_event *e) { return valid(q) && !e ? CL_INVALID_VALUE : sync(q, CL_COMMAND_MARKER, 0, nullptr, e); }
 API cl_int CL_API_CALL clEnqueueBarrier(cl_command_queue q) { return sync(q, CL_COMMAND_BARRIER, 0, nullptr, nullptr); }
 API cl_int CL_API_CALL clEnqueueWaitForEvents(cl_command_queue q, cl_uint n, const cl_event *l) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!n || !l) return CL_INVALID_VALUE;
   for (cl_uint i = 0; i < n; i++) if (!valid(l[i])) return CL_INVALID_EVENT;
   return sync(q, CL_COMMAND_BARRIER, n, l, nullptr);

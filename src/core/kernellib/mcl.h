@@ -18,6 +18,7 @@ struct mcl_root {
   ulong printf_buffer;
   ulong globals;
   constant void *constant *samplers;
+  ulong device_queue;
 };
 
 struct mcl_image {

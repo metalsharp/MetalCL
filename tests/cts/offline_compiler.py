@@ -14,11 +14,13 @@ exts = [e for e in info.get("CL_DEVICE_EXTENSIONS", "").strip('"').split() if e.
 
 if not any(b.startswith("-cl-std") for b in build):
     build.append("-cl-std=CL1.2")
-cl3 = any(b.startswith("-cl-std=CL3") for b in build)
+cl3 = any(b.startswith(("-cl-std=CL3", "-cl-std=CL2")) for b in build)  # MetalCL's features, as frontend.cc has them
 features = ["3d_image_writes", "atomic_order_acq_rel", "atomic_order_seq_cst", "atomic_scope_device", "images", "int64",
             "read_write_images", "subgroups", "integer_dot_product_input_4x8bit",
             "integer_dot_product_input_4x8bit_packed", "ext_fp32_global_atomic_add", "ext_fp32_global_atomic_min_max",
-            "ext_fp32_local_atomic_add", "ext_fp32_local_atomic_min_max"] if cl3 else []
+            "ext_fp32_local_atomic_add", "ext_fp32_local_atomic_min_max", "work_group_collective_functions",
+            "program_scope_global_variables", "generic_address_space", "pipes", "device_enqueue"] if cl3 else []
+if cl3 and "cl_khr_fp64" in exts: features.append("fp64")  # Clang wants the two together
 names = exts + [f"__opencl_c_{f}" for f in features]
 defines = [f"-D{e}=1" for e in names if "dot_product" in e or "ext_" in e or "int64" in e]
 # Options that tell the driver how to compile, which SPIR-V has no place for, are Clang's too.

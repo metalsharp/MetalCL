@@ -196,7 +196,7 @@ API cl_int CL_API_CALL clGetMemObjectInfo(cl_mem m, cl_mem_info p, size_t size, 
 // --- Transfers -------------------------------------------------------------------------
 
 static cl_int checkBuffer(cl_command_queue q, cl_mem m, cl_uint n, const cl_event *list, bool sub = true) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m) || m->type != CL_MEM_OBJECT_BUFFER) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
   return checkWaitList(q->context.get(), n, list);
@@ -424,7 +424,7 @@ API void *CL_API_CALL clEnqueueMapBuffer(cl_command_queue q, cl_mem m, cl_bool b
 }
 
 API cl_int CL_API_CALL clEnqueueUnmapMemObject(cl_command_queue q, cl_mem m, void *p, cl_uint n, const cl_event *l, cl_event *ev) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m)) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
   if (cl_int e = checkWaitList(q->context.get(), n, l)) return e;
@@ -450,7 +450,7 @@ API cl_int CL_API_CALL clEnqueueUnmapMemObject(cl_command_queue q, cl_mem m, voi
 }
 
 API cl_int CL_API_CALL clEnqueueMigrateMemObjects(cl_command_queue q, cl_uint c, const cl_mem *m, cl_mem_migration_flags f, cl_uint n, const cl_event *l, cl_event *ev) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!c || !m || f & ~(cl_mem_migration_flags)(CL_MIGRATE_MEM_OBJECT_HOST | CL_MIGRATE_MEM_OBJECT_CONTENT_UNDEFINED)) return CL_INVALID_VALUE;
   for (cl_uint i = 0; i < c; i++) {
     if (!valid(m[i])) return CL_INVALID_MEM_OBJECT;

@@ -9,10 +9,13 @@
 
 ## Fixes to libclc
 
-- `clc_vstore.cl`: `vstore_half_rtp` and `_rtn` returned zero for values smaller than the smallest half denormal.
+- `clc_vstore.cl`: `vstore_half_rtp` and `_rtn` returned zero for values, `float` or `double`, smaller than the smallest half denormal.
 - `clc_sign.inc`: `sign(NaN)` returned a zero with the sign of the NaN.
 - `clc_exp.inc`, `clc_exp2.inc`: `exp` and `exp2` returned zero where the result is subnormal.
 - `clc_ldexp.cl`: overflowed for large exponents and rounded twice. The compiler now expands `ldexp`.
 - `clc_fmod.cl`: wrong for subnormals, and slow. It is now exact integer code.
 - `clc_rsqrt.inc`, `clc_rsqrt.cl`: half precision `rsqrt` is computed in single precision, for accuracy.
 - `clc_sincospi.inc`: the sign of zero in `sinpi` and `cospi`.
+- `clc_ldexp.cl`, double: NaN became zero or infinity. The compiler expands it too.
+- `clc_acospi.inc`, double: large negative arguments gave infinity instead of NaN.
+- `math.h`: double `fma` counts as fast, so libclc's exact products use it. Without it, `sin`, `cos` and `tan` of large doubles lost accuracy.

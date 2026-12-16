@@ -16,8 +16,9 @@ struct Root {
   uint64_t printf_buffer;
   uint64_t globals;
   uint64_t samplers;
+  uint64_t device_queue; // the default on-device queue's buffer, or 0
 };
-static_assert(sizeof(Root) == 112 && offsetof(Root, printf_buffer) == 88);
+static_assert(sizeof(Root) == 120 && offsetof(Root, printf_buffer) == 88);
 
 // Each argument is at its natural alignment after the header. Global and constant pointers
 // and images are 64-bit GPU addresses, a sampler its 32 CLK_* bits, and a __local pointer
@@ -37,5 +38,44 @@ constexpr uint32_t kImageNoAlpha = 1;
 struct PrintfHeader { uint32_t cursor, capacity; };
 
 constexpr uint32_t kMaxLocalAlign = 128;
+
+// An on-device queue (enqueue_kernel, kernellib/enqueue.cl) is a buffer: this header, then
+// the records of what kernels enqueued. The runtime runs the records after the kernel that
+// made them (runtime/enqueue.mm). Device-side events are in a table of the context's that
+// all its device queues share.
+struct DeviceQueue {
+  uint32_t used;     // bytes of records, perhaps more than fit
+  uint32_t capacity; // bytes for records
+  uint64_t events;   // GPU address of the EventTable
+  uint32_t pad[12];
+};
+static_assert(sizeof(DeviceQueue) == 64);
+struct EventTable {
+  uint32_t count, max; // handed out, and room for
+  uint32_t pad[2];
+  // then DeviceEvents
+};
+struct DeviceEvent {
+  int32_t status;     // CL_COMPLETE (0) or less once done
+  uint32_t refs;
+  uint64_t profiling; // where capture_event_profiling_info wants the times, or 0
+  uint64_t time;      // the command's, in ns, written before the status
+  uint64_t pad;
+};
+static_assert(sizeof(DeviceEvent) == 32);
+// One enqueue_kernel or enqueue_marker. Then the local sizes (uint32, padded to 8 bytes), the
+// events to wait for (uint64), and the block literal at 16 bytes.
+struct EnqueueRecord {
+  uint32_t size;   // of all of it, a multiple of 16; 0 ends the records
+  uint32_t kernel; // the program's block kernel, or kMarker
+  uint32_t flags, dims;
+  uint64_t offset[3], global[3], local[3];
+  uint32_t locals, waits;
+  uint64_t event;  // index of its event, or kNoEvent
+  uint32_t literal_size, pad;
+};
+static_assert(sizeof(EnqueueRecord) == 112);
+constexpr uint32_t kMarker = ~0u;
+constexpr uint64_t kNoEvent = ~0ull; // CLK_NULL_EVENT
 
 } // namespace mcl

@@ -23,7 +23,7 @@ namespace mcl {
 // what the runtime reports (runtime/device.mm). The CTS's compiler_defines_for_extensions
 // and features_macro check that the two agree.
 static const char kExtensions[] =
-    "+cl_khr_byte_addressable_store,+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,"
+    "+cl_khr_byte_addressable_store,+cl_khr_fp64,+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,"
     "+cl_khr_local_int32_base_atomics,+cl_khr_local_int32_extended_atomics,+cl_khr_fp16,+cl_khr_3d_image_writes,"
     "+cl_khr_depth_images,+cl_khr_mipmap_image,+cl_khr_mipmap_image_writes,+cl_khr_extended_bit_ops,+cl_khr_integer_dot_product,+cl_khr_subgroups,"
     "+cl_khr_subgroup_ballot,+cl_khr_subgroup_clustered_reduce,+cl_khr_subgroup_extended_types,"
@@ -35,7 +35,7 @@ static const char kFeatures[] =
     "+__opencl_c_subgroups,+__opencl_c_integer_dot_product_input_4x8bit,"
     "+__opencl_c_integer_dot_product_input_4x8bit_packed,+__opencl_c_ext_fp32_global_atomic_add,"
     "+__opencl_c_ext_fp32_global_atomic_min_max,+__opencl_c_ext_fp32_local_atomic_add,"
-    "+__opencl_c_ext_fp32_local_atomic_min_max,+__opencl_c_work_group_collective_functions,+__opencl_c_program_scope_global_variables,+__opencl_c_generic_address_space,+__opencl_c_pipes";
+    "+__opencl_c_ext_fp32_local_atomic_min_max,+__opencl_c_work_group_collective_functions,+__opencl_c_program_scope_global_variables,+__opencl_c_generic_address_space,+__opencl_c_pipes,+__opencl_c_device_enqueue,+__opencl_c_fp64";
 
 namespace {
 // A Windows program's files: backslashes, and drives as Wine has them. The front end sees
@@ -66,7 +66,7 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
                                             const std::vector<std::pair<std::string, std::string>> &headers,
                                             std::string &log) {
   std::string std_ = opt.cl_std.empty() ? "CL1.2" : opt.cl_std;
-  bool v3 = std_[2] == '3';
+  bool v3 = std_[2] >= '2'; // 2.0 has what 3.0 makes features
   std::string exts = std::string("-cl-ext=-all,") + kExtensions + (v3 ? kFeatures : "");
   std::vector<std::string> args = {"-triple", "spir64-unknown-unknown", "-emit-llvm-bc", "-disable-llvm-passes", "-O2",
                                    "-x", "cl", "-cl-std=" + std_, exts, "-fdeclare-opencl-builtins",

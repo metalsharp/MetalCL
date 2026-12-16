@@ -34,6 +34,8 @@
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/Support/Regex.h"
+#include <set>
 #include <map>
 #include <set>
 
@@ -83,9 +85,13 @@ private:
 
   bool fail(const Twine &msg) { return log += ("error: " + msg + "\n").str(), false; }
 
+  std::set<std::string> enqueuers; // kernels that enqueue
+
   Type *plainType(Type *t);
   void replaceOpaqueTypes();
+  bool blockKernels();
   void lowerHelpers();
+  void dropNoUndef();
   bool checkCalls();
   void optimize();
   std::vector<Function *> worthCalling();
@@ -114,8 +120,8 @@ Type *Lower::plainType(Type *t) {
   StringRef n = e->getName();
   if (n == "spirv.Image") return PointerType::get(C, kDevice);
   if (n == "spirv.Sampler") return PointerType::get(C, kConstant);
-  if (n == "spirv.Pipe") return PointerType::get(C, kDevice);
-  if (n == "spirv.ReserveId") return Type::getInt64Ty(C);
+  if (n == "spirv.Pipe" || n == "spirv.Queue") return PointerType::get(C, kDevice);
+  if (n == "spirv.ReserveId" || n == "spirv.DeviceEvent") return Type::getInt64Ty(C);
   return PointerType::get(C, kPrivate);
 }
 
@@ -152,6 +158,73 @@ void Lower::replaceOpaqueTypes() {
     f.replaceAllUsesWith(n);
     f.eraseFromParent();
   }
+}
+
+// --- Blocks, for enqueue_kernel --------------------------------------------------------
+
+// Clang makes a kernel of each block that is enqueued, which takes the block's literal (its
+// captures) through a generic pointer, then its __local pointers. Here they take a global
+// pointer, to the copy that the runtime makes of the literal, and enqueue_kernel takes the
+// kernel's number among them. The functions that blocks call (literals hold their addresses,
+// which nothing uses) are only called.
+bool Lower::blockKernels() {
+  static const Regex block("_block_invoke(_[0-9]+)?_kernel$"), invoke("_block_invoke(_[0-9]+)?$");
+  std::vector<Function *> bks;
+  for (Function &f : M)
+    if (!f.isDeclaration() && f.getCallingConv() == CallingConv::SPIR_KERNEL && block.match(f.getName())) bks.push_back(&f);
+  llvm::sort(bks, [](Function *a, Function *b) { return a->getName() < b->getName(); });
+  Type *I64 = Type::getInt64Ty(C);
+  for (unsigned id = 0; id < bks.size(); id++) {
+    Function *f = bks[id];
+    P.block_kernels.push_back(f->getName().str());
+    for (User *u : make_early_inc_range(f->users())) {
+      if (auto *call = dyn_cast<CallBase>(u); call && call->getCalledOperand() == f) continue;
+      // A constant cast from Clang, an instruction from the SPIR-V reader.
+      if (auto *k = dyn_cast<Constant>(u); k && k->getType()->isPointerTy()) k->replaceAllUsesWith(ConstantExpr::getIntToPtr(ConstantInt::get(I64, id), k->getType()));
+      else if (auto *c = dyn_cast<CastInst>(u); c && c->getType()->isPointerTy()) {
+        c->replaceAllUsesWith(ConstantExpr::getIntToPtr(ConstantInt::get(I64, id), c->getType()));
+        c->eraseFromParent();
+      }
+    }
+    if (f->arg_size() == 0 || pointerSpace(f->getArg(0)->getType()) != kGeneric) continue;
+    SmallVector<Type *, 8> params;
+    for (Argument &a : f->args()) params.push_back(a.getType());
+    params[0] = PointerType::get(C, kDevice);
+    Function *n = Function::Create(FunctionType::get(f->getReturnType(), params, false), f->getLinkage(), f->getAddressSpace(), "", &M);
+    n->copyAttributesFrom(f);
+    n->copyMetadata(f, 0);
+    n->takeName(f);
+    n->splice(n->begin(), f);
+    IRBuilder<> b(&*n->getEntryBlock().getFirstInsertionPt());
+    f->getArg(0)->replaceAllUsesWith(b.CreateAddrSpaceCast(n->getArg(0), f->getArg(0)->getType()));
+    for (unsigned i = 1; i < f->arg_size(); i++) f->getArg(i)->replaceAllUsesWith(n->getArg(i));
+    f->replaceAllUsesWith(n);
+    f->eraseFromParent();
+  }
+  for (Function &f : M) {
+    if (!invoke.match(f.getName())) continue;
+    for (User *u : make_early_inc_range(f.users())) {
+      if (auto *call = dyn_cast<CallBase>(u); call && call->getCalledOperand() == &f) continue;
+      if (auto *k = dyn_cast<Constant>(u); k && k->getType()->isPointerTy()) k->replaceAllUsesWith(Constant::getNullValue(k->getType()));
+      else if (isa<Instruction>(u)) u->replaceUsesOfWith(&f, Constant::getNullValue(f.getType()));
+    }
+  }
+  // The kernels that enqueue, through however many calls.
+  static const char *const enqueue[] = {"__enqueue_kernel_basic", "__enqueue_kernel_basic_events", "__enqueue_kernel_varargs",
+                                        "__enqueue_kernel_events_varargs", "_Z14enqueue_marker9ocl_queuejPU3AS4K12ocl_clkeventPU3AS4S0_",
+                                        "_Z14enqueue_marker9ocl_queuejPK12ocl_clkeventPS0_"};
+  SmallVector<Function *, 16> work;
+  SmallPtrSet<Function *, 16> seen;
+  for (const char *name : enqueue)
+    if (Function *f = M.getFunction(name)) work.push_back(f);
+  while (!work.empty()) {
+    Function *f = work.pop_back_val();
+    if (!seen.insert(f).second) continue;
+    if (f->getCallingConv() == CallingConv::SPIR_KERNEL) enqueuers.insert(f->getName().str());
+    for (User *u : f->users())
+      if (auto *call = dyn_cast<CallBase>(u)) work.push_back(call->getFunction());
+  }
+  return true;
 }
 
 void Lower::lowerHelpers() {
@@ -654,6 +727,8 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
     KernelArg ka;
     ka.name = mdString(f, "kernel_arg_name", i);
     ka.type_name = mdString(f, "kernel_arg_type", i);
+    // The SPIR-V reader names some types as Clang's IR once did.
+    if (StringRef(ka.type_name).starts_with("opencl.")) ka.type_name.erase(0, 7);
     std::string base_type = mdString(f, "kernel_arg_base_type", i), access = mdString(f, "kernel_arg_access_qual", i),
                 quals = mdString(f, "kernel_arg_type_qual", i);
     ka.access_qualifier = access == "read_only" ? 0x11A0 : access == "write_only" ? 0x11A1 : access == "read_write" ? 0x11A2 : 0x11A3;
@@ -665,6 +740,7 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
     unsigned as = pointerSpace(t);
     bool byval = a->hasByValAttr();
     StringRef bt(base_type);
+    bt.consume_front("opencl.");
     Type *load = t;
     uint64_t align = 8;
     if (byval || !t->isPointerTy()) {
@@ -676,6 +752,8 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
       ka.kind = ArgKind::Image, ka.size = 8;
       ka.image_dims = bt[5] - '0';
       ka.image_array = bt.contains("array"), ka.image_buffer = bt.contains("buffer"), ka.image_depth = bt.contains("depth");
+    } else if (as == kDevice && bt == "queue_t") {
+      ka.kind = ArgKind::Queue, ka.size = 8;
     } else if (as == kConstant && bt.starts_with("sampler")) {
       ka.kind = ArgKind::Sampler, ka.size = 8, align = 4;
     } else if (as == kDevice || as == kConstant) {
@@ -691,7 +769,7 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
       return fail("kernel '" + f->getName() + "': unsupported type of argument " + Twine(i) + " (" + ka.type_name + ")");
     }
     static const uint32_t aq[] = {0x119E, 0x119B, 0x119D, 0x119C}; // private, global, constant, local
-    ka.address_qualifier = ka.kind == ArgKind::Pod || ka.kind == ArgKind::Sampler ? aq[0] : aq[as];
+    ka.address_qualifier = ka.kind == ArgKind::Pod || ka.kind == ArgKind::Sampler || ka.kind == ArgKind::Queue ? aq[0] : aq[as];
     off = alignTo(off, align);
     ka.offset = off;
 
@@ -729,6 +807,9 @@ bool Lower::rewriteKernel(Function *f, unsigned index) {
     g->replaceUsesWithIf(b.CreateConstInBoundsGEP1_64(I8, gbase, at), mine);
     k.uses_globals = true;
   }
+
+  k.uses_enqueue = enqueuers.count(k.name) != 0;
+  k.block = is_contained(P.block_kernels, k.name);
 
   size_t formats = P.printf_formats.size();
   lowerPrintf(n, root);
@@ -938,10 +1019,23 @@ void widenPrivateBytes(Function &f) {
   }
 }
 
+// Kernels pass vectors with lanes they never set, as the CTS's do, which Clang still marks
+// noundef: undefined behaviour the optimizer may delete code for. Hardware conversions never
+// minded, but doubles in software branch on each lane.
+void Lower::dropNoUndef() {
+  for (Function &f : M) {
+    for (Argument &a : f.args()) a.removeAttr(Attribute::NoUndef);
+    for (Instruction &i : instructions(f))
+      if (auto *c = dyn_cast<CallBase>(&i))
+        for (unsigned k = 0; k < c->arg_size(); k++) c->removeParamAttr(k, Attribute::NoUndef);
+  }
+}
+
 bool Lower::run() {
   for (GlobalVariable &g : M.globals()) // SPIR-V does not say so itself
     if (g.getAddressSpace() == kConstant && g.hasInitializer()) g.setConstant(true);
   replaceOpaqueTypes();
+  if (!blockKernels()) return false;
   lowerHelpers();
   defineConversions(M);
   if (Function *f = M.getFunction("mcl.is_fast")) { // asked by the kernel library
@@ -951,6 +1045,7 @@ bool Lower::run() {
     }
     f->eraseFromParent();
   }
+  dropNoUndef();
   optimize();
   bool inlined = inlineAll();
   dropLatchMarks(M);
@@ -995,7 +1090,7 @@ bool Lower::run() {
     mpm.addPass(createModuleToFunctionPassAdaptor(std::move(fpm)));
   });
   std::string why;
-  if (!lowerAtomics(M, why) || !lowerIntrinsics(M, O.fast_math, why)) return fail(why);
+  if (!lateDouble(M, why) || !lowerAtomics(M, why) || !lowerIntrinsics(M, O.fast_math, why)) return fail(why);
   passes([&](PassBuilder &, ModulePassManager &mpm) {
     mpm.addPass(createModuleToFunctionPassAdaptor(DCEPass()));
     mpm.addPass(GlobalDCEPass());

@@ -56,12 +56,12 @@ template <class S> void fields(S &s, KernelArg &a) {
 template <class S> void fields(S &s, KernelInfo &k) {
   s.io(k.name), s.io(k.attributes), s.io(k.metal_name), s.io(k.args), s.io(k.root_size), s.io(k.local_size), s.io(k.private_size);
   for (int i = 0; i < 3; i++) s.io(k.reqd_wg_size[i]), s.io(k.wg_size_hint[i]);
-  s.io(k.reqd_sub_group_size), s.io(k.uses_printf), s.io(k.uses_globals), s.io(k.uses_local);
+  s.io(k.reqd_sub_group_size), s.io(k.uses_printf), s.io(k.uses_globals), s.io(k.uses_local), s.io(k.uses_enqueue), s.io(k.block);
 }
 template <class S> void fields(S &s, PrintfArg &a) { s.io(a.kind), s.io(a.elem_size), s.io(a.count); }
 template <class S> void fields(S &s, PrintfFormat &f) { s.io(f.format), s.io(f.args); }
 template <class S> void fields(S &s, Program &p) {
-  s.io(p.metallib), s.io(p.kernels), s.io(p.printf_formats), s.io(p.strings), s.io(p.globals), s.io(p.relocations), s.io(p.initializers), s.io(p.finalizers);
+  s.io(p.metallib), s.io(p.kernels), s.io(p.printf_formats), s.io(p.strings), s.io(p.globals), s.io(p.relocations), s.io(p.initializers), s.io(p.finalizers), s.io(p.block_kernels);
 }
 } // namespace
 

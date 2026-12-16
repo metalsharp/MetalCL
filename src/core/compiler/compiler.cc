@@ -57,6 +57,8 @@ struct Library {
     });
     for (bool more = true; more;) {
       more = false;
+      // Double precision: each round, in what the last linked in too.
+      if (std::string why; !softenDouble(m, why)) return log += "error: " + why + "\n", false;
       std::set<int> need;
       auto want = [&](GlobalValue &g) {
         if (g.isDeclaration() && !g.use_empty())

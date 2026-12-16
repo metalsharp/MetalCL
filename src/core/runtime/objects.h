@@ -163,6 +163,14 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   size_t pool_bytes = 0;
   struct Svm { id<MTLBuffer> buffer; void *base; size_t size; cl_svm_mem_flags flags; };
   std::map<uintptr_t, Svm> svm; // by address, under g_lock
+  // Enqueuing from kernels (enqueue.mm): the device queues, which are not references, the
+  // default among them, and the device-side events that they share. Under device_lock,
+  // which may be taken under g_lock but not the other way round.
+  std::mutex device_lock;
+  std::atomic<int> device_running{0}; // kernels whose children are still to run
+  std::vector<cl_command_queue> device_queues;
+  cl_command_queue default_device_queue = nullptr;
+  id<MTLBuffer> device_events;
 
   ~_cl_context();
   id<MTLDevice> mtl() const { return devices[0]->mtl; }
@@ -301,7 +309,8 @@ struct ArgValue {
   ArgMem mem;
   Ref<_cl_sampler> sampler;
   size_t local = 0;
-  uint64_t address = 0; // SVM or NULL
+  uint64_t address = 0; // SVM or NULL, or a device queue's buffer
+  id<MTLBuffer> device_queue; // queue_t
 };
 } // namespace mcl
 
@@ -336,6 +345,7 @@ struct _cl_event : mcl::Object<mcl::Magic::Event> {
   std::vector<mcl::Ref<_cl_event>> deps;      // must be ahead of this one on the GPU
   std::vector<mcl::Ref<_cl_event>> host_deps; // must have completed
   bool hold = false;                          // later commands wait for finish()
+  bool deferred = false;                      // finish() started work that completes the command
   bool encoded = false;
   std::shared_ptr<mcl::Batch> batch;
   std::vector<mcl::Ref<_cl_mem>> mems;
@@ -385,6 +395,8 @@ struct _cl_command_queue : mcl::Object<mcl::Magic::Queue>, mcl::Queue {
   cl_command_queue_properties props = 0;
   cl_uint queue_size = 0;
   std::vector<cl_queue_properties> properties;
+  id<MTLBuffer> records; // an on-device queue's: mcl::DeviceQueue, then records (enqueue.mm)
+  bool onDevice() const { return props & CL_QUEUE_ON_DEVICE; }
   bool inOrder() const { return !(props & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE); }
   bool profiling() const { return props & CL_QUEUE_PROFILING_ENABLE; }
   ~_cl_command_queue();
@@ -412,6 +424,15 @@ id<MTLComputePipelineState> pipelineFor(cl_kernel k, std::string &err);
 cl_int enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const size_t *offset, const size_t *global, const size_t *local,
                      cl_uint n, const cl_event *list, cl_event *ev, cl_command_type type);
 void printResults(const Program &p, const uint32_t *words, uint32_t count);
+id<MTLComputePipelineState> kernelPipeline(Executable &x, const KernelInfo &k, std::string &err);
+
+// enqueue.mm: queues on the device, and what kernels enqueue to them.
+constexpr cl_uint kMaxDeviceEvents = 4096, kMaxDeviceQueues = 4, kDeviceQueuePreferred = 4 << 20, kDeviceQueueMax = 64 << 20; // bytes
+cl_int makeDeviceQueue(cl_command_queue q, cl_uint size);
+void dropDeviceQueue(cl_command_queue q);
+uint64_t defaultDeviceQueue(cl_context c);
+void startChildren(cl_event e, cl_command_queue q, const std::shared_ptr<Executable> &exe); // under g_lock
+inline bool hostQueue(cl_command_queue q) { return valid(q) && !q->onDevice(); }
 
 // device.mm
 cl_platform_id platform();

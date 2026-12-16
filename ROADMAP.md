@@ -237,15 +237,15 @@ Two parallel tracks:
 
 | Release | Contents | Main difficulty |
 |---|---|---|
-| **1.1** | Double precision, OpenGL sharing with WineMetalGL, command buffers, extended sub-group functions | Apple GPUs have no doubles. WineMetalGL's software doubles are a start, but OpenCL also needs the whole math library, and it will be slow. |
-| **1.2** | Generic address space, program-scope variables, stronger atomics, pipes, device-side enqueue | AIR has no generic pointers, so they must be resolved at compile time or tagged. |
+| **1.1** | Double precision, generic address space, program-scope variables, work-group collectives, pipes, enqueuing kernels from kernels, mipmaps, fine-grained SVM buffers | Apple GPUs have no doubles, so they are computed in software, which is slow. AIR has no generic pointers: the compiler resolves them, or tags them where it cannot. Metal cannot start work from the GPU, so the host starts the kernels a kernel enqueues. |
+| **1.2** | OpenGL sharing with WineMetalGL, command buffers, extended sub-group functions, stronger atomics | |
 | **1.3** | Cooperative matrices, small AI number formats, Vulkan and Direct3D sharing | Some of these specifications are still changing. |
 
 ## What "fully working" can mean
 
 Two limits are worth knowing before promising anything publicly.
 
-- **Some features depend on hardware Apple does not provide.** Doubles can only be emulated. General 64-bit atomics may not be practical. Both are optional in OpenCL 3.1, so leaving them out does not make an implementation incomplete.
+- **Some features depend on hardware Apple does not provide.** Doubles can only be emulated, as 1.1 does. General 64-bit atomics may not be practical. Both are optional in OpenCL 3.1, so leaving them out does not make an implementation incomplete.
 - **"Conformant" is a controlled word.** Khronos allows it only for adopters that pass its review. The published OpenCL 3.0 fee is $30,000 for non-members and $25,000 for members. No 3.1 fee or open-source waiver was listed. Until then we say "passes N of M CTS tests", and link the results.
 
 ## Risks

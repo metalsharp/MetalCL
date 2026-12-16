@@ -38,7 +38,9 @@
 #define __CLC_FAST_FMA_F32 0
 #endif
 
-#ifdef FP_FAST_FMA
+// MetalCL: double fma is exact, in software. Without it, the exact products that argument
+// reduction needs are inexact, and sin, cos and tan of large arguments lose accuracy.
+#if 1
 #define __CLC_FAST_FMA_F64 1
 #else
 #define __CLC_FAST_FMA_F64 0

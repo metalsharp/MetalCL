@@ -211,6 +211,9 @@ _CLC_DEF _CLC_OVERLOAD double __clc_rti(double x) {
   /* Handle nan corner case */
   if (__clc_isnan(x))
     return x;
+  /* MetalCL: below the smallest denormal, one step up is not enough */
+  if (exp < -24 && (__clc_as_ulong(x) & 0x7fffffffffffffffUL))
+    return __clc_copysign(0x1p-24, x);
   const double next =
       __clc_nextafter(__clc_as_double(__clc_as_ulong(x) | mask), inf);
   return ((__clc_as_ulong(x) & mask) == 0) ? x : next;

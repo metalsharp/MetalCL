@@ -32,13 +32,14 @@ MetalCL replaces Apple's OpenCL framework, which stopped at OpenCL 1.2, with **O
 | Feature | In MetalCL |
 | --- | --- |
 | OpenCL 3.1 | Everything it requires |
-| Images | 1D, 2D, 3D and arrays, also read-write, with samplers |
+| OpenCL C 2.0 and 3.0 features | Generic address space, program-scope variables, work-group collectives, pipes and enqueuing kernels from kernels |
+| Images | 1D, 2D, 3D and arrays, also read-write, with samplers and mipmaps |
 | Half precision | `cl_khr_fp16` |
 | Sub-groups | The OpenCL 3.1 functions, with ballots, shuffles, rotation and clustered reductions |
 | Integer dot products | `cl_khr_integer_dot_product` |
 | SPIR-V | Programs as SPIR-V 1.0 to 1.6, as well as OpenCL C |
-| Shared virtual memory | Coarse-grained, in 64-bit programs |
-| Double precision | No: Apple's GPUs have none |
+| Shared virtual memory | Coarse- and fine-grained buffers, in 64-bit programs |
+| Double precision | `cl_khr_fp64`, computed in software, so slower than `float` |
 
 The compiler is stock Clang and LLVM: OpenCL C goes to LLVM IR, which MetalCL lowers to Apple's AIR and links into a Metal library, in a separate `libMetalCLCompiler.dylib`. The runtime, `libMetalCL.dylib`, carries out OpenCL on Metal directly and does not use Apple's OpenCL. Under Wine, `metalcl.dll` and `metalcl.so` pass each call to the same library, with an `opencl.dll` in the prefix that forwards to it. Wine itself is not patched ([Build it yourself](docs/building.md)).
 

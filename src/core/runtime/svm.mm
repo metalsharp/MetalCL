@@ -90,7 +90,7 @@ API void CL_API_CALL clSVMFree(cl_context c, void *p) {
 // --- Commands --------------------------------------------------------------------------
 
 static cl_int check(cl_command_queue q, cl_uint n, const cl_event *list) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!offersSvm(q->device)) return CL_INVALID_OPERATION;
   return checkWaitList(q->context.get(), n, list);
 }

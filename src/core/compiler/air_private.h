@@ -21,6 +21,11 @@ void guardPrivateReads(llvm::Function &);
 void dispatchGeneric(llvm::Module &, llvm::function_ref<bool(llvm::StringRef)> available);
 bool lowerGeneric(llvm::Module &, std::string &why);
 
+// Double precision (fp64.cc): operations on doubles to calls of the kernel library, as it is
+// linked; and what the optimizer makes of them again later, which needs no library.
+bool softenDouble(llvm::Module &, std::string &why);
+bool lateDouble(llvm::Module &, std::string &why);
+
 // Declares an AIR function: `pure` ones neither touch memory nor depend on other threads.
 llvm::FunctionCallee airFunction(llvm::Module &, const llvm::Twine &name, llvm::Type *ret, llvm::ArrayRef<llvm::Type *> args, bool pure);
 

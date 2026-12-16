@@ -10,7 +10,7 @@ namespace mcl {
 // Kept in step with the compiler's own list (compiler/frontend.cc).
 const char kDeviceExtensions[] =
     "cl_khr_byte_addressable_store cl_khr_global_int32_base_atomics cl_khr_global_int32_extended_atomics "
-    "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_3d_image_writes "
+    "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_fp64 cl_khr_3d_image_writes "
     "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_mipmap_image cl_khr_mipmap_image_writes cl_khr_create_command_queue cl_khr_il_program "
     "cl_khr_device_uuid cl_khr_extended_bit_ops cl_khr_extended_versioning cl_khr_integer_dot_product "
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
@@ -170,7 +170,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_PREFERRED_VECTOR_WIDTH_LONG: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_FLOAT: case CL_DEVICE_PREFERRED_VECTOR_WIDTH_HALF:
   case CL_DEVICE_NATIVE_VECTOR_WIDTH_CHAR: case CL_DEVICE_NATIVE_VECTOR_WIDTH_SHORT: case CL_DEVICE_NATIVE_VECTOR_WIDTH_INT:
   case CL_DEVICE_NATIVE_VECTOR_WIDTH_LONG: case CL_DEVICE_NATIVE_VECTOR_WIDTH_FLOAT: case CL_DEVICE_NATIVE_VECTOR_WIDTH_HALF: return u(1);
-  case CL_DEVICE_PREFERRED_VECTOR_WIDTH_DOUBLE: case CL_DEVICE_NATIVE_VECTOR_WIDTH_DOUBLE: return u(0);
+  case CL_DEVICE_PREFERRED_VECTOR_WIDTH_DOUBLE: case CL_DEVICE_NATIVE_VECTOR_WIDTH_DOUBLE: return u(1);
   case CL_DEVICE_MAX_CLOCK_FREQUENCY: return u(d->clock);
   case CL_DEVICE_ADDRESS_BITS: return u(64);
   case CL_DEVICE_MAX_MEM_ALLOC_SIZE: return l(d->max_alloc);
@@ -189,7 +189,10 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_MIN_DATA_TYPE_ALIGN_SIZE: return u(128);
   case CL_DEVICE_SINGLE_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_FMA | (d->denormals ? CL_FP_DENORM : 0));
   case CL_DEVICE_HALF_FP_CONFIG: return l(CL_FP_ROUND_TO_NEAREST | CL_FP_INF_NAN | CL_FP_DENORM | CL_FP_FMA);
-  case CL_DEVICE_DOUBLE_FP_CONFIG: return l(0);
+  // In software (compiler/fp64.cc), correctly rounded, with subnormals. The rounding modes are
+  // OpenCL 1.2's minimum, which its conversions provide; OpenCL C cannot select one otherwise.
+  case CL_DEVICE_DOUBLE_FP_CONFIG:
+    return l(CL_FP_FMA | CL_FP_ROUND_TO_NEAREST | CL_FP_ROUND_TO_ZERO | CL_FP_ROUND_TO_INF | CL_FP_INF_NAN | CL_FP_DENORM);
   case CL_DEVICE_GLOBAL_MEM_CACHE_TYPE: return u(CL_READ_WRITE_CACHE);
   case CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE: return u(128);
   case CL_DEVICE_GLOBAL_MEM_CACHE_SIZE: return l(8 << 20);
@@ -207,9 +210,11 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_ENDIAN_LITTLE: case CL_DEVICE_AVAILABLE: case CL_DEVICE_COMPILER_AVAILABLE: case CL_DEVICE_LINKER_AVAILABLE: return b(true);
   case CL_DEVICE_EXECUTION_CAPABILITIES: return l(CL_EXEC_KERNEL);
   case CL_DEVICE_QUEUE_ON_HOST_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
-  case CL_DEVICE_QUEUE_ON_DEVICE_PROPERTIES: return l(0);
-  case CL_DEVICE_QUEUE_ON_DEVICE_PREFERRED_SIZE: case CL_DEVICE_QUEUE_ON_DEVICE_MAX_SIZE: case CL_DEVICE_MAX_ON_DEVICE_QUEUES:
-  case CL_DEVICE_MAX_ON_DEVICE_EVENTS: return u(0);
+  case CL_DEVICE_QUEUE_ON_DEVICE_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
+  case CL_DEVICE_QUEUE_ON_DEVICE_PREFERRED_SIZE: return u(kDeviceQueuePreferred);
+  case CL_DEVICE_QUEUE_ON_DEVICE_MAX_SIZE: return u(kDeviceQueueMax);
+  case CL_DEVICE_MAX_ON_DEVICE_QUEUES: return u(kMaxDeviceQueues);
+  case CL_DEVICE_MAX_ON_DEVICE_EVENTS: return u(kMaxDeviceEvents);
   case CL_DEVICE_BUILT_IN_KERNELS: return i.put("");
   case CL_DEVICE_BUILT_IN_KERNELS_WITH_VERSION: return versions({});
   case CL_DEVICE_PLATFORM: return i.put(d->platform);
@@ -222,14 +227,14 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_OPENCL_C_VERSION: return i.put("OpenCL C 1.2 MetalCL " METALCL_VERSION);
   case CL_DEVICE_OPENCL_C_ALL_VERSIONS:
     return versions({{CL_MAKE_VERSION(1, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(1, 1, 0), "OpenCL C"}, {CL_MAKE_VERSION(1, 2, 0), "OpenCL C"},
-                     {CL_MAKE_VERSION(3, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(3, 1, 0), "OpenCL C"}});
+                     {CL_MAKE_VERSION(2, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(3, 0, 0), "OpenCL C"}, {CL_MAKE_VERSION(3, 1, 0), "OpenCL C"}});
   case CL_DEVICE_OPENCL_C_FEATURES: {
     std::vector<cl_name_version> v;
     for (const char *n : {"__opencl_c_3d_image_writes", "__opencl_c_atomic_order_acq_rel", "__opencl_c_atomic_order_seq_cst",
                           "__opencl_c_atomic_scope_device", "__opencl_c_images", "__opencl_c_int64", "__opencl_c_read_write_images",
                           "__opencl_c_subgroups", "__opencl_c_integer_dot_product_input_4x8bit", "__opencl_c_integer_dot_product_input_4x8bit_packed",
                           "__opencl_c_work_group_collective_functions", "__opencl_c_program_scope_global_variables",
-                          "__opencl_c_generic_address_space", "__opencl_c_pipes"})
+                          "__opencl_c_generic_address_space", "__opencl_c_pipes", "__opencl_c_device_enqueue", "__opencl_c_fp64"})
       for (cl_version ver : {CL_MAKE_VERSION(3, 0, 0), CL_MAKE_VERSION(3, 1, 0)}) {
         cl_name_version nv{ver, {}};
         strlcpy(nv.name, n, sizeof nv.name);
@@ -274,7 +279,7 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_PIPE_MAX_ACTIVE_RESERVATIONS: return u(1u << 16); // a reservation is a number, kept nowhere
   case CL_DEVICE_PIPE_MAX_PACKET_SIZE: return u(kPipeMaxPacket);
   case CL_DEVICE_PREFERRED_WORK_GROUP_SIZE_MULTIPLE: return z(32);
-  case CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES: return l(0);
+  case CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES: return l(CL_DEVICE_QUEUE_SUPPORTED | CL_DEVICE_QUEUE_REPLACEABLE_DEFAULT);
   // cl_ext_float_atomics
   case CL_DEVICE_SINGLE_FP_ATOMIC_CAPABILITIES_EXT:
     return l(CL_DEVICE_GLOBAL_FP_ATOMIC_LOAD_STORE_EXT | CL_DEVICE_GLOBAL_FP_ATOMIC_ADD_EXT | CL_DEVICE_GLOBAL_FP_ATOMIC_MIN_MAX_EXT |
@@ -316,7 +321,7 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
       SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT,
-      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes};
+      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64};
   auto strings = [&](const char *const *list, size_t n) {
     std::vector<const char *> v;
     for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));

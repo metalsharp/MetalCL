@@ -46,7 +46,7 @@ bool BuildOptions::parse(const std::string &options, bool link, std::string &log
       clang.push_back(flag), clang.push_back(v);
     } else if (o.rfind("-cl-std=", 0) == 0) {
       cl_std = o.substr(8);
-      static const llvm::StringSet<> known = {"CL1.0", "CL1.1", "CL1.2", "CL3.0", "CL3.1"};
+      static const llvm::StringSet<> known = {"CL1.0", "CL1.1", "CL1.2", "CL2.0", "CL3.0", "CL3.1"};
       if (!known.contains(cl_std)) return log += "error: unsupported OpenCL C version in '" + o + "'\n", false;
     } else if (o == "-mcl-denormals") { // from the runtime
       denormals = true;

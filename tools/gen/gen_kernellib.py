@@ -3,6 +3,8 @@
 INTS = ["char", "uchar", "short", "ushort", "int", "uint", "long", "ulong"]
 FLOATS = ["half", "float"]
 SCALARS = INTS + FLOATS
+# With double, in software (compiler/fp64.cc), where nothing of Metal's is needed.
+ALL_SCALARS = SCALARS + ["double"]
 WIDTHS = [2, 3, 4, 8, 16]
 S = "0123456789abcdef"
 AIR = {"char": "s.i8", "uchar": "u.i8", "short": "s.i16", "ushort": "u.i16", "int": "s.i32", "uint": "u.i32",
@@ -31,12 +33,12 @@ CONSTFN uint get_sub_group_local_id(void) {{ return __mcl_simd_lane(); }}
         o.append(f"__attribute__((convergent)) {t} air_first_{t}({t}) AIR(\"air.simd_broadcast_first.{a}\");")
         o.append(f"{CV} static {t} shuf({t} x, uint i) {{ return air_shuffle_{t}(x, (ushort)i); }}")
         o.append(f"{CV} static {t} first({t} x) {{ return air_first_{t}(x); }}")
-    for t, u in (("long", "int2"), ("ulong", "uint2")):
+    for t, u in (("long", "int2"), ("ulong", "uint2"), ("double", "uint2")):
         o.append(f"{CV} static {t} shuf({t} x, uint i) {{ {u} v = as_{u}(x); return as_{t}(({u})(shuf(v.x, i), shuf(v.y, i))); }}")
         o.append(f"{CV} static {t} first({t} x) {{ {u} v = as_{u}(x); return as_{t}(({u})(first(v.x), first(v.y))); }}")
 
     # Functions that move values between work-items, on scalars and vectors.
-    for t in SCALARS:
+    for t in ALL_SCALARS:
         for w in [1] + WIDTHS:
             ty = t if w == 1 else f"{t}{w}"
             def each(call):
@@ -58,17 +60,19 @@ CONSTFN uint get_sub_group_local_id(void) {{ return __mcl_simd_lane(); }}
     # Reductions and scans. The loop visits the active lanes in order; the operation must not
     # be inside the branch on the mask, since a shuffle needs every lane to take part.
     def ident(t, op):
-        lo = {"char": "CHAR_MIN", "short": "SHRT_MIN", "int": "INT_MIN", "long": "LONG_MIN", "half": "-INFINITY", "float": "-INFINITY"}
+        lo = {"char": "CHAR_MIN", "short": "SHRT_MIN", "int": "INT_MIN", "long": "LONG_MIN", "half": "-INFINITY", "float": "-INFINITY",
+              "double": "-INFINITY"}
         hi = {"char": "CHAR_MAX", "uchar": "UCHAR_MAX", "short": "SHRT_MAX", "ushort": "USHRT_MAX", "int": "INT_MAX", "uint": "UINT_MAX",
-              "long": "LONG_MAX", "ulong": "ULONG_MAX", "half": "INFINITY", "float": "INFINITY"}
+              "long": "LONG_MAX", "ulong": "ULONG_MAX", "half": "INFINITY", "float": "INFINITY", "double": "INFINITY"}
         return {"add": "0", "mul": "1", "min": hi[t], "max": lo.get(t, "0"), "and": "~0", "or": "0", "xor": "0"}[op]
     expr = {"add": "a + b", "mul": "a * b", "min": "{m}min(a, b)", "max": "{m}max(a, b)", "and": "a & b", "or": "a | b", "xor": "a ^ b"}
     air_red = {"add": "sum", "mul": "product", "min": "min", "max": "max", "and": "and", "or": "or", "xor": "xor"}
-    for t in SCALARS:
+    for t in ALL_SCALARS:
+        floaty = t in FLOATS or t == "double"
         for op in expr:
-            if op in ("and", "or", "xor") and t in FLOATS:
+            if op in ("and", "or", "xor") and floaty:
                 continue
-            e = expr[op].format(m="f" if t in FLOATS else "")
+            e = expr[op].format(m="f" if floaty else "")
             o.append(f"static inline {t} op_{op}_{t}({t} a, {t} b) {{ return {e}; }}")
             idt = f"({t})({ident(t, op)})"
             body = lambda cond, span="32", base="0": (
@@ -90,7 +94,7 @@ CONSTFN uint get_sub_group_local_id(void) {{ return __mcl_simd_lane(); }}
                 o.append(f"{CV} {t} {n}scan_inclusive_{op}({t} x) {{ {inc} }}")
                 o.append(f"{CV} {t} {n}scan_exclusive_{op}({t} x) {{ {exc} }}")
             o.append(f"{CV} {t} sub_group_clustered_reduce_{op}({t} x, uint c) {{ {body('1', 'c', '(__mcl_simd_lane() & ~(c - 1))')} }}")
-    for t in SCALARS:
+    for t in ALL_SCALARS:
         o.append(f"{CV} int sub_group_non_uniform_all_equal({t} x) {{ return air_red_and_int(x == first(x)); }}")
     for op in ("and", "or", "xor"):
         o.append(f"{CV} int sub_group_non_uniform_reduce_logical_{op}(int p) {{ return air_red_{op}_int(p != 0); }}")
@@ -127,7 +131,7 @@ def async_copy():
     o = [HEAD, f"""
 {CV} void wait_group_events(int n, event_t *e) {{ __mcl_wg_barrier(MCL_MEM_DEVICE | MCL_MEM_THREADGROUP, MCL_SCOPE_THREADGROUP); }}
 """]
-    for t in SCALARS:
+    for t in ALL_SCALARS:
         for w in [1] + WIDTHS:
             ty = t if w == 1 else f"{t}{w}"
             for d, s in (("local", "global"), ("global", "local")):

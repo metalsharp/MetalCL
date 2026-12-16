@@ -375,7 +375,7 @@ API cl_int CL_API_CALL clGetImageInfo(cl_mem m, cl_image_info p, size_t size, vo
 // --- Transfers -------------------------------------------------------------------------
 
 static cl_int checkImage(cl_command_queue q, cl_mem m, cl_uint n, const cl_event *l) {
-  if (!valid(q)) return CL_INVALID_COMMAND_QUEUE;
+  if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
   return checkWaitList(q->context.get(), n, l);
