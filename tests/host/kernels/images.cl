@@ -5,5 +5,5 @@ kernel void images(read_only image2d_t in, write_only image2d_t out, read_only i
   float2 n = convert_float2(p) / convert_float2(get_image_dim(in));
   float4 v = read_imagef(in, linear, n) + read_imagef(in, s, p) + read_imagef(vol, (int4)(p, 0, 0)) + read_imagef(arr, linear, (float4)(n, 1, 0));
   write_imagef(out, p, v);
-  write_imageui(both, p, read_imageui(both, p) + get_image_array_size(arr));
+  write_imageui(both, p, read_imageui(both, p) + (uint)get_image_array_size(arr));
 }
