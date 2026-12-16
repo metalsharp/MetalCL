@@ -764,23 +764,24 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
     e->hold = e->enqueues = true; // what it enqueues runs before the commands after it
   }
   MTLSize groups = MTLSizeMake(r->num_groups[0], r->num_groups[1], r->num_groups[2]);
-  e->encode = [=, ep = e.get(), root = std::move(root)](Queue &mq) mutable -> cl_int {
+  e->encode = [=, root = std::move(root)](Queue &mq, _cl_event &self) mutable -> cl_int {
     if (prints) {
       id<MTLBuffer> pb = c->staging((1 << 20) + sizeof(PrintfHeader));
       if (!pb) return CL_OUT_OF_RESOURCES;
       auto *h = (PrintfHeader *)pb.contents;
       *h = {0, (1 << 20) / 4};
       ((Root *)root.data())->printf_buffer = pb.gpuAddress;
-      ep->finish = [=] {
+      self.finish = [=] {
         auto *h = (const PrintfHeader *)pb.contents;
         printResults(exe->program, (const uint32_t *)(h + 1), std::min(h->cursor, h->capacity));
         c->recycle(pb);
       };
     }
     if (enqueues) {
-      auto then = ep->finish;
-      cl_command_queue hq = ep->queue.get();
-      ep->finish = [=] {
+      auto then = self.finish;
+      auto *ep = &self;
+      cl_command_queue hq = self.queue.get();
+      self.finish = [=] {
         if (then) then();
         startChildren(ep, hq, exe);
       };

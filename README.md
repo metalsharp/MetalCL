@@ -35,6 +35,7 @@ MetalCL replaces Apple's OpenCL framework, which stopped at OpenCL 1.2, with **O
 | OpenCL C 2.0 and 3.0 features | Generic address space, program-scope variables, work-group collectives, pipes and enqueuing kernels from kernels |
 | Images | 1D, 2D, 3D and arrays, also read-write, with samplers and mipmaps |
 | Half precision | `cl_khr_fp16` |
+| Command buffers | `cl_khr_command_buffer`: commands recorded once and enqueued together, for about half the CPU time with many kernels |
 | Sub-groups | The OpenCL 3.1 functions, with ballots, shuffles, rotation and clustered reductions |
 | Integer dot products | `cl_khr_integer_dot_product` |
 | SPIR-V | Programs as SPIR-V 1.0 to 1.6, as well as OpenCL C |

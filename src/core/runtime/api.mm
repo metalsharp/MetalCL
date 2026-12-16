@@ -25,6 +25,23 @@ void *CL_API_CALL clGetExtensionFunctionAddress(const char *name) {
   E(clCreateProgramWithILKHR);
   E(clGetKernelSubGroupInfoKHR);
   E(clGetKernelSuggestedLocalWorkSizeKHR);
+  E(clCreateCommandBufferKHR);
+  E(clRetainCommandBufferKHR);
+  E(clReleaseCommandBufferKHR);
+  E(clFinalizeCommandBufferKHR);
+  E(clEnqueueCommandBufferKHR);
+  E(clGetCommandBufferInfoKHR);
+  E(clCommandBarrierWithWaitListKHR);
+  E(clCommandCopyBufferKHR);
+  E(clCommandCopyBufferRectKHR);
+  E(clCommandCopyBufferToImageKHR);
+  E(clCommandCopyImageKHR);
+  E(clCommandCopyImageToBufferKHR);
+  E(clCommandFillBufferKHR);
+  E(clCommandFillImageKHR);
+  E(clCommandNDRangeKernelKHR);
+  E(clCommandSVMMemcpyKHR);
+  E(clCommandSVMMemFillKHR);
 #undef E
   return nullptr;
 }

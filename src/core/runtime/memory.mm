@@ -236,12 +236,12 @@ static cl_int transfer(cl_command_queue q, cl_mem m, bool write, cl_bool blockin
       else hostCopy(p, host.row, host.slice, at, buf.row, buf.slice, r.data());
     };
     if (write) {
-      e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+      e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
         id<MTLBuffer> s = c->staging(bytes);
         if (!s) return CL_OUT_OF_RESOURCES;
         hostCopy((uint8_t *)s.contents, r[0], r[0] * r[1], p, host.row, host.slice, r.data());
         blitRows(mq, s, 0, r[0], r[0] * r[1], mb, mo, buf.row, buf.slice, r.data());
-        ep->finish = [=] { c->recycle(s); };
+        self.finish = [=] { c->recycle(s); };
         return CL_SUCCESS;
       };
       return submit(e, n, list, ev, blocking ? Block::Taken : Block::No);
@@ -251,11 +251,11 @@ static cl_int transfer(cl_command_queue q, cl_mem m, bool write, cl_bool blockin
       e->hold = true;
       return submit(e, n, list, ev, Block::Done);
     }
-    e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+    e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
       id<MTLBuffer> s = c->staging(bytes);
       if (!s) return CL_OUT_OF_RESOURCES;
       blitRows(mq, mb, mo, buf.row, buf.slice, s, 0, r[0], r[0] * r[1], r.data());
-      ep->finish = [=] {
+      self.finish = [=] {
         hostCopy(p, host.row, host.slice, (const uint8_t *)s.contents, r[0], r[0] * r[1], r.data());
         c->recycle(s);
       };
@@ -314,7 +314,7 @@ static cl_int copy(cl_command_queue q, cl_mem s, cl_mem d, Area sr, Area dr, std
     size_t so = s->offset + sr.offset, dof = d->offset + dr.offset;
     if (r[0] * r[1] * r[2] <= 64 << 10)
       e->direct = [=] { hostCopy((uint8_t *)db.contents + dof, dr.row, dr.slice, (uint8_t *)sb.contents + so, sr.row, sr.slice, r.data()); };
-    e->encode = [=](Queue &mq) -> cl_int { blitRows(mq, sb, so, sr.row, sr.slice, db, dof, dr.row, dr.slice, r.data()); return CL_SUCCESS; };
+    e->encode = [=](Queue &mq, _cl_event &) -> cl_int { blitRows(mq, sb, so, sr.row, sr.slice, db, dof, dr.row, dr.slice, r.data()); return CL_SUCCESS; };
     return submit(e, n, l, ev);
   }
 }
@@ -363,7 +363,7 @@ cl_int mcl::fillBuffer(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t si
   std::vector<uint8_t> pat((const uint8_t *)pattern, (const uint8_t *)pattern + ps);
   auto *c = q->context.get();
   if (size <= 256 << 10) e->direct = [=] { fillHost((uint8_t *)b.contents + at, size, pat); };
-  e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+  e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
     if (std::all_of(pat.begin(), pat.end(), [&](uint8_t v) { return v == pat[0]; })) {
       [mq.blitEncoder() fillBuffer:b range:NSMakeRange(at, size) value:pat[0]];
       return CL_SUCCESS;
@@ -374,7 +374,7 @@ cl_int mcl::fillBuffer(cl_command_queue q, id<MTLBuffer> b, size_t at, size_t si
     fillHost((uint8_t *)s.contents, chunk, pat);
     id<MTLBlitCommandEncoder> enc = mq.blitEncoder();
     for (size_t i = 0; i < size; i += chunk) [enc copyFromBuffer:s sourceOffset:0 toBuffer:b destinationOffset:at + i size:std::min(chunk, size - i)];
-    ep->finish = [=] { c->recycle(s); };
+    self.finish = [=] { c->recycle(s); };
     return CL_SUCCESS;
   };
   return submit(e, n, l, ev);

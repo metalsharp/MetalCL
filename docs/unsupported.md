@@ -10,7 +10,8 @@ MetalCL implements every feature that OpenCL 3.1 requires. Everything here is op
 | Sharing with OpenGL, Direct3D, Vulkan or IOSurface | No extension for it | Programs that offer a choice should be set to copy through memory |
 | 64-bit atomics | No `cl_khr_int64_base_atomics` | Apple's GPUs have only minimum and maximum |
 | Independent forward progress of sub-groups | `CL_DEVICE_SUB_GROUP_INDEPENDENT_FORWARD_PROGRESS` is false, no `cl_khr_subgroups` | Apple's GPUs do not promise it. The sub-group functions themselves work. |
-| Command buffers, semaphores and external memory | No `cl_khr_command_buffer`, `cl_khr_semaphore`, `cl_khr_external_memory` | |
+| Changing a command buffer once it is finalized, and command buffers for several queues | No `cl_khr_command_buffer_mutable_dispatch` or `cl_khr_command_buffer_multi_device` | Command buffers themselves work |
+| Semaphores and external memory | No `cl_khr_semaphore`, `cl_khr_external_memory` | |
 | CPU devices and dividing a device | One device, of type GPU | `clCreateSubDevices` gives an error |
 
 ## Differences in required features

@@ -154,12 +154,12 @@ API cl_int CL_API_CALL clEnqueueSVMMemcpy(cl_command_queue q, cl_bool block, voi
     }
     id<MTLBuffer> sb = from ? from->buffer : nil, db = to ? to->buffer : nil;
     size_t so = from ? s - (uint8_t *)from->base : 0, dof = to ? d - (uint8_t *)to->base : 0;
-    e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+    e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
       id<MTLBuffer> staging = sb && db ? nil : c->staging(size);
       if (!staging && !(sb && db)) return CL_OUT_OF_RESOURCES;
       if (!sb) copyMemory(staging.contents, s, size);
       [mq.blitEncoder() copyFromBuffer:sb ?: staging sourceOffset:so toBuffer:db ?: staging destinationOffset:dof size:size];
-      if (staging) ep->finish = [=] {
+      if (staging) self.finish = [=] {
         if (!db) copyMemory(d, staging.contents, size);
         c->recycle(staging);
       };
