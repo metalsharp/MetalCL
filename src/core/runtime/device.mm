@@ -10,7 +10,7 @@ namespace mcl {
 // Kept in step with the compiler's own list (compiler/frontend.cc).
 const char kDeviceExtensions[] =
     "cl_khr_byte_addressable_store cl_khr_global_int32_base_atomics cl_khr_global_int32_extended_atomics "
-    "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_fp16 cl_khr_fp64 cl_khr_3d_image_writes "
+    "cl_khr_local_int32_base_atomics cl_khr_local_int32_extended_atomics cl_khr_int64_base_atomics cl_khr_int64_extended_atomics cl_khr_fp16 cl_khr_fp64 cl_khr_3d_image_writes "
     "cl_khr_depth_images cl_khr_image2d_from_buffer cl_khr_mipmap_image cl_khr_mipmap_image_writes cl_khr_create_command_queue cl_khr_il_program "
     "cl_khr_device_uuid cl_khr_extended_bit_ops cl_khr_extended_versioning cl_khr_integer_dot_product "
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
@@ -93,7 +93,7 @@ cl_platform_id platform() {
           IOObjectRelease(e);
         }
         d->units = n > 0 ? n : 8;
-        d->samplers = [m newBufferWithLength:10 * sizeof(uint64_t) options:MTLResourceStorageModeShared];
+        d->samplers = [m newBufferWithLength:kLocksAt + kLocks * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         for (int i = 0; i < 10; i++) {
           id<MTLSamplerState> s = makeSampler(m, i % 5, i >= 5);
           d->sampler_states.push_back(s);
@@ -324,7 +324,7 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
       SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT,
-      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64};
+      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64, SpvCapabilityInt64Atomics};
   auto strings = [&](const char *const *list, size_t n) {
     std::vector<const char *> v;
     for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));

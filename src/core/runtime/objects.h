@@ -130,7 +130,7 @@ struct _cl_device_id : mcl::Object<mcl::Magic::Device> {
   cl_uint units = 8, clock = 1000;
   size_t linear_align = 16, max_2d = 16384, max_3d = 2048, max_layers = 2048, max_texels = 0;
   bool denormals = false; // keeps them, in single precision
-  id<MTLBuffer> samplers;                   // table of sampler resource IDs
+  id<MTLBuffer> samplers;                   // table of sampler resource IDs, then locks: abi.h
   std::vector<id<MTLSamplerState>> sampler_states;
   id<MTLComputePipelineState> fill; // clEnqueueFillBuffer
   std::once_flag fill_once;

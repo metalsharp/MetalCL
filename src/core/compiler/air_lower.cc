@@ -1050,7 +1050,7 @@ bool Lower::run() {
   bool inlined = inlineAll();
   dropLatchMarks(M);
   if (!inlined || !moveConstants() || !checkCalls()) return false;
-  if (std::string why; !lowerGeneric(M, why)) return fail(why);
+  if (std::string why; !lowerGeneric(M, why) || !lowerWideAtomics(M, why)) return fail(why);
 
   for (Function &f : M)
     if (!f.isDeclaration() && f.getCallingConv() == CallingConv::SPIR_KERNEL) kernels.push_back(&f);

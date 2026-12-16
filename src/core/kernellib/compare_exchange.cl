@@ -22,12 +22,16 @@
 #define SPACES(NAME, T) \
   ONE(NAME, T, global, global) ONE(NAME, T, global, local) ONE(NAME, T, global, private) \
   ONE(NAME, T, local, global) ONE(NAME, T, local, local) ONE(NAME, T, local, private)
-#define TYPES(NAME) SPACES(NAME, int) SPACES(NAME, uint) SPACES(NAME, float)
+#define TYPES(NAME) \
+  SPACES(NAME, int) SPACES(NAME, uint) SPACES(NAME, float) SPACES(NAME, long) SPACES(NAME, ulong) SPACES(NAME, double)
 
 // The comparison is of the representation, not of the value.
 #define SAME_int(a, b) ((a) == (b))
 #define SAME_uint(a, b) ((a) == (b))
 #define SAME_float(a, b) (as_int(a) == as_int(b))
+#define SAME_long(a, b) ((a) == (b))
+#define SAME_ulong(a, b) ((a) == (b))
+#define SAME_double(a, b) (as_long(a) == as_long(b))
 
 TYPES(atomic_compare_exchange_strong)
 TYPES(atomic_compare_exchange_weak)

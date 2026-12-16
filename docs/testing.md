@@ -41,6 +41,7 @@ Build the tests with llvm-mingw, for x86_64 or i686, against an import library f
 | --- | --- |
 | [`memory_types.c`](../tests/gpu/memory_types.c) | Private, local and constant variables that are accessed as another type, and `shuffle` |
 | [`folding.py`](../tests/gpu/folding.py) and `folding.c` | Built-in functions give the same result for constants, which the compiler evaluates, as for values it cannot see |
+| [`atomics64.c`](../tests/gpu/atomics64.c) | 64-bit atomics on one address from lanes that part ways, on doubles, and in local memory. Run it with `METALCL_CALLS=1` too. |
 | [`binary_update.c`](../tests/gpu/binary_update.c) | Programs from binaries |
 | [`predefined.c`](../tests/gpu/predefined.c) | Kernels see the platform macros the program was compiled with, so a structure declared under `__APPLE__` has one layout on both sides. Run it as a Windows program and then natively, with one cache: the two must not share a build. |
 
