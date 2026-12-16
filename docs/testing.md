@@ -27,6 +27,10 @@ tests/cts/run.py --cts BUILD/test_conformance --lib-dir ICD_LOADER_DIR \
 
 The program writes `summary.json` with the result of every subtest, and one log per suite.
 
+### After each release
+
+The [conformance workflow](../.github/workflows/conformance.yml) runs every suite that applies to macOS against the release's own Mac package, natively on arm64 and from OpenCL C. It follows the release workflow, and a manual run can test any release, on GitHub's macOS runner or on the self-hosted Mac. It first checks that MetalCL finds a GPU it can use, which a virtual machine's may not be. The job's summary lists the totals and every failure, and the results are kept as an artifact.
+
 ### In Wine
 
 Build the tests with llvm-mingw, for x86_64 or i686, against an import library from [`tests/wine/implib.sh`](../tests/wine/implib.sh). [`tests/wine/setup.sh`](../tests/wine/setup.sh) makes a prefix that uses a module from your build tree, without changing the Wine installation.

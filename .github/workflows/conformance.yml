@@ -1,0 +1,178 @@
+name: conformance
+
+# The Khronos OpenCL CTS, all suites that apply to macOS, against a release's own Mac package,
+# natively on arm64 and from OpenCL C. It follows each run of the release workflow and goes on
+# only if that run published a release of the commit; a manual run tests any release.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to test, such as 1.1.0. Empty for the latest.
+        required: false
+        default: ""
+      runner:
+        description: Where to run. metalcl-release is a self-hosted Mac, with a GPU of its own.
+        type: choice
+        options: [macos-26, metalcl-release]
+        default: macos-26
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Find the release
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WANTED: ${{ inputs.version }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if test "$GITHUB_EVENT_NAME" = workflow_dispatch; then
+            version=${WANTED:-$(gh release view -R "$REPO" --json tagName --jq .tagName)}
+            version=${version#v}
+          else
+            # The release workflow runs for every change to CMakeLists.txt, and publishes only
+            # a version that has no release yet: the tag must name this very commit.
+            version=$(gh api "repos/$REPO/contents/CMakeLists.txt?ref=$HEAD" -H "Accept: application/vnd.github.raw" |
+              sed -n 's/^project(MetalCL VERSION \([0-9.]*\).*/\1/p')
+            tagged=$(gh api "repos/$REPO/commits/v$version" --jq .sha 2>/dev/null || true)
+            if test "$tagged" != "$HEAD"; then
+              echo "No release of $HEAD: nothing to test."
+              version=
+            fi
+          fi
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  cts:
+    name: CTS, MetalCL ${{ needs.release.outputs.version }}
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ${{ inputs.runner == 'metalcl-release' && fromJSON('["self-hosted", "macOS", "ARM64", "metalcl-release"]') || 'macos-26' }}
+    # GitHub's runners stop a job at 6 hours. The whole CTS takes about half an hour on an M6,
+    # many times that on a smaller GPU, most of it in math_brute_force and conversions.
+    timeout-minutes: 360
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the release's Mac package
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg" && cd "$RUNNER_TEMP/pkg"
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "metalcl-$VERSION-macos.tar.gz" -p SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+          tar -xzf "metalcl-$VERSION-macos.tar.gz"
+          echo "DRIVER=$RUNNER_TEMP/pkg/metalcl-$VERSION-macos/lib/libMetalCL.dylib" >> "$GITHUB_ENV"
+          echo "PKG=$RUNNER_TEMP/pkg/metalcl-$VERSION-macos" >> "$GITHUB_ENV"
+
+      # MetalCL needs a GPU of the Apple7 and Metal 3 families. A virtual machine's GPU may
+      # not be one, and then there is nothing to test: stop before building the CTS.
+      - name: Check for a GPU MetalCL can use
+        run: |
+          sw_vers
+          system_profiler SPDisplaysDataType | sed -n '1,12p'
+          cat > "$RUNNER_TEMP/gpu.c" <<'EOF'
+          #include <CL/cl.h>
+          #include <stdio.h>
+          int main(void) {
+            cl_platform_id p; cl_device_id d; char name[256], version[256];
+            if (clGetPlatformIDs(1, &p, NULL) || clGetDeviceIDs(p, CL_DEVICE_TYPE_ALL, 1, &d, NULL)) {
+              puts("MetalCL finds no GPU it can use on this machine."); return 1;
+            }
+            clGetDeviceInfo(d, CL_DEVICE_NAME, sizeof name, name, NULL);
+            clGetDeviceInfo(d, CL_DEVICE_VERSION, sizeof version, version, NULL);
+            printf("%s: %s\n", name, version);
+            return 0;
+          }
+          EOF
+          clang -w "$RUNNER_TEMP/gpu.c" -I "$PKG/include" -L "$PKG/lib" -lMetalCL -Wl,-rpath,"$PKG/lib" -o "$RUNNER_TEMP/gpu"
+          "$RUNNER_TEMP/gpu"
+
+      - name: Name the CTS build
+        run: |
+          . scripts/versions.sh
+          echo "CTS_COMMIT=$CTS_COMMIT" >> "$GITHUB_ENV"
+          echo "ICD_LOADER_COMMIT=$ICD_LOADER_COMMIT" >> "$GITHUB_ENV"
+          echo "CTS_KEY=cts-$(uname -m)-$CTS_COMMIT-$ICD_LOADER_COMMIT-$(cat tests/cts/patches/*.patch vendor/opencl-headers/CL/*.h | shasum -a 256 | cut -c1-16)" >> "$GITHUB_ENV"
+
+      - id: cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/cts
+          key: ${{ env.CTS_KEY }}
+
+      - name: Build the CTS and the ICD loader
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          S="$RUNNER_TEMP/src" B="$RUNNER_TEMP/cts" H="$GITHUB_WORKSPACE/vendor/opencl-headers"
+          mkdir -p "$S" && cd "$S"
+          for r in OpenCL-ICD-Loader:$ICD_LOADER_COMMIT OpenCL-CTS:$CTS_COMMIT; do
+            name=${r%%:*}
+            git init -q "$name" && git -C "$name" fetch -q --depth 1 "https://github.com/KhronosGroup/$name" "${r#*:}"
+            git -C "$name" checkout -q FETCH_HEAD
+          done
+          git -C OpenCL-CTS apply "$GITHUB_WORKSPACE"/tests/cts/patches/*.patch
+          cmake -G Ninja -S OpenCL-ICD-Loader -B "$B/icd" -DCMAKE_BUILD_TYPE=Release \
+            -DOPENCL_ICD_LOADER_HEADERS_DIR="$H" -DOPENCL_ICD_LOADER_BUILD_TESTING=OFF -DBUILD_TESTING=OFF
+          ninja -C "$B/icd"
+          cmake -G Ninja -S OpenCL-CTS -B "$B/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCL_INCLUDE_DIR="$H" -DCL_LIB_DIR="$B/icd" -DOPENCL_LIBRARIES=OpenCL \
+            -DD3D10_IS_SUPPORTED=OFF -DD3D11_IS_SUPPORTED=OFF -DD3D12_IS_SUPPORTED=OFF \
+            -DGL_IS_SUPPORTED=OFF -DVULKAN_IS_SUPPORTED=OFF
+          ninja -C "$B/build"
+          # What the tests need at run time, and the list of suites.
+          cp OpenCL-CTS/test_conformance/opencl_conformance_tests_full.csv "$B/"
+          find "$B/build" \( -name CMakeFiles -o -name '*.o' \) -prune -exec rm -rf {} +
+
+      - name: Run the CTS
+        run: |
+          B="$RUNNER_TEMP/cts"
+          python3 tests/cts/run.py --cts "$B/build/test_conformance" --list "$B/opencl_conformance_tests_full.csv" \
+            --lib-dir "$B/icd" --driver "$DRIVER" --out results --jobs 2 --timeout 18000 --env METALCL_CACHE=0 | tee results.log
+
+      - name: Summary
+        if: always()
+        run: |
+          test -f results/summary.json || exit 1
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          suites = json.load(open("results/summary.json"))["suites"]
+          total, bad = {}, []
+          for name, s in suites.items():
+              for test, r in s["results"].items():
+                  total[r] = total.get(r, 0) + 1
+                  if r not in ("pass", "skip"):
+                      bad.append(f"| `{name}` | `{test}` | {r} |")
+          print(f"## MetalCL {os.environ['VERSION']}: Khronos CTS, macOS arm64, OpenCL C\n")
+          print("| Result | Tests |\n| --- | ---: |")
+          for r, n in sorted(total.items()):
+              print(f"| {r} | {n:,} |")
+          if bad:
+              print("\n| Suite | Test | Result |\n| --- | --- | --- |")
+              print("\n".join(bad))
+          EOF
+          python3 -c "import json,sys; s=json.load(open('results/summary.json'))['suites']; sys.exit(any(r not in ('pass','skip') for x in s.values() for r in x['results'].values()))"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cts-${{ needs.release.outputs.version }}
+          path: |
+            results
+            results.log
+          if-no-files-found: ignore
