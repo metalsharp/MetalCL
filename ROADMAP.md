@@ -12,7 +12,7 @@ Written 2026-12-15. Statements marked *(probed)* were tested that day on an Appl
 
 ## Where it stands (2026-12-16)
 
-**[1.0.0 is released](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.0)**: all ten days are done, except notarization.
+**[1.0.0 is released](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.0)**: all ten days are done, except notarization. [1.0.1](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.1) fixes native hashcat with small wordlists, and Homebrew and the MetalSharp-Wine pull request carry it.
 
 - **Everything in [What 1.0.0 must contain](#what-100-must-contain) is in**, including coarse-grained SVM for 64-bit programs. Read-write images, planned for 1.2, are in 1.0.0 too.
 - **Conformance:** every test that applies passes on macOS, from OpenCL C (2,651) and from SPIR-V (2,580). In Wine the only failures come from Wine's C library and, in arm64 Wine's 32-bit mode, from FEX's reduced-precision x87. [Results](docs/conformance.md).
