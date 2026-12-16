@@ -20,7 +20,8 @@ extern "C" const unsigned mcl_opencl_c_base_h_size;
 namespace mcl {
 
 // Extensions and features, by the first OpenCL C version that has them. The same list is
-// what the runtime reports (runtime/device.mm); tests/host checks that the two agree.
+// what the runtime reports (runtime/device.mm). The CTS's compiler_defines_for_extensions
+// and features_macro check that the two agree.
 static const char kExtensions[] =
     "+cl_khr_byte_addressable_store,+cl_khr_global_int32_base_atomics,+cl_khr_global_int32_extended_atomics,"
     "+cl_khr_local_int32_base_atomics,+cl_khr_local_int32_extended_atomics,+cl_khr_fp16,+cl_khr_3d_image_writes,"

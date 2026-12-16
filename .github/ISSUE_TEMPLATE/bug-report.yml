@@ -1,0 +1,29 @@
+name: Bug report
+description: A crash, a wrong result or a program that does not work
+labels: [bug]
+body:
+  - type: input
+    id: program
+    attributes: { label: Program, placeholder: e.g. hashcat 7.1 }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: MetalCL version, placeholder: "CL_DRIVER_VERSION, or the release" }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of program
+      options: [Native macOS, Windows in an x86_64 Wine, Windows in an arm64 Wine, Windows in CrossOver]
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes: { label: macOS version and Mac model, placeholder: "e.g. macOS 27.3, MacBook Air M4" }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: "What you expected and what happened instead. If you can, include the kernel and its arguments." }
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes: { label: Log, description: Output of the program with METALCL_LOG=1, render: shell }

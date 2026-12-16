@@ -1,0 +1,36 @@
+# Testing MetalCL
+
+## Smoke test
+
+[`tests/gpu/smoke.c`](../tests/gpu/smoke.c) uses each part of the API once. It builds as a native program and, with llvm-mingw, as a Windows one.
+
+```sh
+clang -I vendor/opencl-headers tests/gpu/smoke.c -L build/universal -lMetalCL -Wl,-rpath,$PWD/build/universal -o smoke && ./smoke
+```
+
+## Khronos conformance tests
+
+The CTS is the main test of MetalCL. Use the commit in [`scripts/versions.sh`](../scripts/versions.sh) with the patches in [`tests/cts/patches`](../tests/cts/patches). They fix problems in the tests on Apple silicon and with MinGW, and change nothing that is tested.
+
+```sh
+tests/cts/run.py --cts BUILD/test_conformance --lib-dir ICD_LOADER_DIR \
+    --driver build/arm64/lib/libMetalCL.dylib --out results
+```
+
+| Option | Effect |
+| --- | --- |
+| Names such as `basic images/clCopyImage` | Only these suites |
+| `--spirv toolchain/llvm-arm64/bin` | Kernels are compiled to SPIR-V by stock Clang first |
+| `--wine WINE` | `--cts` is a Windows build of the tests, and runs in this Wine |
+| `--extra=-w` | Fewer values in `math_brute_force`, `conversions` and some image tests |
+| `--compare old.json new.json` | What changed between two runs |
+
+The program writes `summary.json` with the result of every subtest, and one log per suite.
+
+### In Wine
+
+Build the tests with llvm-mingw, for x86_64 or i686, against an import library from [`tests/wine/implib.sh`](../tests/wine/implib.sh). [`tests/wine/setup.sh`](../tests/wine/setup.sh) makes a prefix that uses a module from your build tree, without changing the Wine installation.
+
+## Metal
+
+`tests/gpu/metal` holds programs that show faults in Metal without MetalCL. [The list of workarounds](decisions/0005-metal-workarounds.md) refers to them.

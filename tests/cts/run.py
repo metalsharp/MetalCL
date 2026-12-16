@@ -4,6 +4,7 @@
   run.py --cts BUILD/test_conformance --driver libmetalcl.dylib --out results/ [suite ...]
   run.py --cts ... --lib-dir DIR          # a directory holding a libOpenCL.1.dylib, without the ICD loader
   run.py --cts WINDOWS_BUILD/test_conformance --wine WINE_BIN --out results/   # with WINEPREFIX, WINEDLLPATH set
+  run.py --cts ... --spirv LLVM/bin       # kernels reach the driver as SPIR-V
   run.py --compare old.json new.json      # what changed between two runs
 
 A suite is a line of opencl_conformance_tests_full.csv, named by its binary (basic, api,
@@ -104,6 +105,7 @@ def main():
     p.add_argument("--jobs", type=int, default=1), p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--env", action="append", default=[], help="NAME=VALUE for the tests")
     p.add_argument("--extra", default="", help="arguments added to every test, such as '--compilation-mode spir-v'")
+    p.add_argument("--spirv", metavar="LLVM_BIN", help="give the driver SPIR-V made by this directory's clang and llvm-spirv")
     p.add_argument("--wine", help="a Wine to run a Windows build of the tests")
     p.add_argument("--compare", nargs=2)
     p.add_argument("suites", nargs="*")
@@ -124,6 +126,12 @@ def main():
     if a.lib_dir:
         env["DYLD_LIBRARY_PATH"] = os.path.abspath(a.lib_dir)
     env.update(x.split("=", 1) for x in a.env)
+    if a.spirv:
+        env["METALCL_LLVM_BIN"] = os.path.abspath(a.spirv)
+        cache = os.path.join(os.path.abspath(a.out), "spirv")
+        os.makedirs(cache, exist_ok=True)
+        a.extra += (f" --compilation-mode spir-v --compilation-cache-path {cache} --disable-spirv-validation"
+                    f" --compilation-program {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'offline_compiler.py')}")
     jobs = [(n, b, x + a.extra.split()) for n, b, x in suites(cts, source)]
     if a.suites:
         jobs = [j for j in jobs if j[0] in a.suites or j[0].split("#")[0] in a.suites]
