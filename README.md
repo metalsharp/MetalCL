@@ -66,7 +66,7 @@ The compiler is stock Clang and LLVM: OpenCL C goes to LLVM IR, which MetalCL lo
 </tr>
 </table>
 
-All of the Khronos OpenCL conformance tests that apply, with every suite in full. The failures in Wine come from Wine's C library and from FEX, not from MetalCL: [the results](docs/conformance.md) give the reason for each, and for every test that was skipped. MetalCL has not been submitted to Khronos and is not certified as conformant.
+MetalCL 1.0, with all of the Khronos OpenCL conformance tests that apply and every suite in full. For 1.1.0, the suites that test what it adds, and those its changes could affect, were run again on macOS: 3,049 tests passed from OpenCL C and 454 from SPIR-V, and none failed. The failures in Wine come from Wine's C library and from FEX, not from MetalCL: [the results](docs/conformance.md) give the reason for each, and for every test that was skipped. MetalCL has not been submitted to Khronos and is not certified as conformant.
 
 ## Speed against Apple's OpenCL | ([Performance](docs/performance.md))
 
