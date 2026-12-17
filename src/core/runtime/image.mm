@@ -419,12 +419,12 @@ static cl_int transferImage(cl_command_queue q, cl_mem m, bool write, cl_bool bl
     std::array<size_t, 3> rr{rows[0], rows[1], rows[2]};
     e->direct = [=] { hostImage(m, b, host, pitch, write); };
     if (write) {
-      e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+      e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
         id<MTLBuffer> s = c->staging(t.slice * b.r[2]);
         if (!s) return CL_OUT_OF_RESOURCES;
         hostCopy((uint8_t *)s.contents, t.row, t.slice, host, pitch.row, pitch.slice, rr.data());
         blitImage(mq, m, b, s, 0, t, true);
-        ep->finish = [=] { c->recycle(s); };
+        self.finish = [=] { c->recycle(s); };
         return CL_SUCCESS;
       };
       return submit(e, n, l, ev, blocking ? Block::Taken : Block::No);
@@ -434,11 +434,11 @@ static cl_int transferImage(cl_command_queue q, cl_mem m, bool write, cl_bool bl
       e->hold = true;
       return submit(e, n, l, ev, Block::Done);
     }
-    e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+    e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
       id<MTLBuffer> s = c->staging(t.slice * b.r[2]);
       if (!s) return CL_OUT_OF_RESOURCES;
       blitImage(mq, m, b, s, 0, t, false);
-      ep->finish = [=] {
+      self.finish = [=] {
         hostCopy(host, pitch.row, pitch.slice, (const uint8_t *)s.contents, t.row, t.slice, rr.data());
         c->recycle(s);
       };
@@ -475,13 +475,13 @@ API cl_int CL_API_CALL clEnqueueCopyImage(cl_command_queue q, cl_mem s, cl_mem d
     e->mems = {Ref<_cl_mem>(s), Ref<_cl_mem>(d)};
     auto *c = q->context.get();
     // Through a buffer: the two images may be of different kinds.
-    e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+    e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
       Pitch t = tight(s, a);
       id<MTLBuffer> tmp = c->staging(t.slice * a.r[2]);
       if (!tmp) return CL_OUT_OF_RESOURCES;
       blitImage(mq, s, a, tmp, 0, t, false);
       blitImage(mq, d, b, tmp, 0, t, true);
-      ep->finish = [=] { c->recycle(tmp); };
+      self.finish = [=] { c->recycle(tmp); };
       return CL_SUCCESS;
     };
     return submit(e, n, l, ev);
@@ -500,7 +500,7 @@ static cl_int imageBuffer(cl_command_queue q, cl_mem im, cl_mem buf, const size_
   @autoreleasepool {
     Event e = newCommand(q, to_image ? CL_COMMAND_COPY_BUFFER_TO_IMAGE : CL_COMMAND_COPY_IMAGE_TO_BUFFER);
     e->mems = {Ref<_cl_mem>(im), Ref<_cl_mem>(buf)};
-    e->encode = [=](Queue &mq) -> cl_int { blitImage(mq, im, b, buf->buffer, buf->offset + off, t, to_image); return CL_SUCCESS; };
+    e->encode = [=](Queue &mq, _cl_event &) -> cl_int { blitImage(mq, im, b, buf->buffer, buf->offset + off, t, to_image); return CL_SUCCESS; };
     return submit(e, n, l, ev);
   }
 }
@@ -561,7 +561,7 @@ API cl_int CL_API_CALL clEnqueueFillImage(cl_command_queue q, cl_mem m, const vo
     e->mems.push_back(Ref<_cl_mem>(m));
     auto px = pixelOf(m, color);
     auto *c = q->context.get();
-    e->encode = [=, ep = e.get()](Queue &mq) -> cl_int {
+    e->encode = [=](Queue &mq, _cl_event &self) -> cl_int {
       Pitch t = tight(m, b);
       size_t bytes = t.slice * b.r[2];
       id<MTLBuffer> s = c->staging(bytes);
@@ -571,7 +571,7 @@ API cl_int CL_API_CALL clEnqueueFillImage(cl_command_queue q, cl_mem m, const vo
       memcpy(p, px.data(), k);
       for (; k < bytes; k *= 2) memcpy(p + k, p, std::min(k, bytes - k));
       blitImage(mq, m, b, s, 0, t, true);
-      ep->finish = [=] { c->recycle(s); };
+      self.finish = [=] { c->recycle(s); };
       return CL_SUCCESS;
     };
     return submit(e, n, l, ev);
@@ -619,7 +619,7 @@ API void *CL_API_CALL clEnqueueMapImage(cl_command_queue q, cl_mem m, cl_bool bl
       auto *ptr = (uint8_t *)map.ptr;
       if (fetch) {
         e->direct = [=] { hostImage(m, b, ptr, t, false); };
-        e->encode = [=](Queue &mq) -> cl_int { blitImage(mq, m, b, s, 0, t, false); return CL_SUCCESS; };
+        e->encode = [=](Queue &mq, _cl_event &) -> cl_int { blitImage(mq, m, b, s, 0, t, false); return CL_SUCCESS; };
       }
     }
     *row = map.row_pitch;
@@ -645,7 +645,7 @@ cl_int mcl::unmapImage(cl_command_queue q, cl_mem m, const Mapping &map, cl_uint
     Pitch t = tight(m, b);
     if (store) {
       e->direct = [=] { hostImage(m, b, ptr, t, true); c->recycle(s); };
-      e->encode = [=](Queue &mq) -> cl_int { blitImage(mq, m, b, s, 0, t, true); return CL_SUCCESS; };
+      e->encode = [=](Queue &mq, _cl_event &) -> cl_int { blitImage(mq, m, b, s, 0, t, true); return CL_SUCCESS; };
     }
     e->finish = [=] { c->recycle(s); };
   } else if (store && (!linear(m) || m->shadow)) {

@@ -16,7 +16,7 @@ const char kDeviceExtensions[] =
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
-    "cl_khr_suggested_local_work_size cl_khr_icd cl_ext_float_atomics";
+    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_icd cl_ext_float_atomics";
 const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
                                    "cl_khr_il_program cl_khr_suggested_local_work_size";
 
@@ -210,6 +210,9 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_ENDIAN_LITTLE: case CL_DEVICE_AVAILABLE: case CL_DEVICE_COMPILER_AVAILABLE: case CL_DEVICE_LINKER_AVAILABLE: return b(true);
   case CL_DEVICE_EXECUTION_CAPABILITIES: return l(CL_EXEC_KERNEL);
   case CL_DEVICE_QUEUE_ON_HOST_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
+  case CL_DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR: return l(CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR | CL_COMMAND_BUFFER_CAPABILITY_DEVICE_SIDE_ENQUEUE_KHR);
+  case CL_DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
+  case CL_DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR: return l(0);
   case CL_DEVICE_QUEUE_ON_DEVICE_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
   case CL_DEVICE_QUEUE_ON_DEVICE_PREFERRED_SIZE: return u(kDeviceQueuePreferred);
   case CL_DEVICE_QUEUE_ON_DEVICE_MAX_SIZE: return u(kDeviceQueueMax);

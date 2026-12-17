@@ -238,7 +238,7 @@ Two parallel tracks:
 | Release | Contents | Main difficulty |
 |---|---|---|
 | **1.1** (released) | Double precision, generic address space, program-scope variables, work-group collectives, pipes, enqueuing kernels from kernels, mipmaps, fine-grained SVM buffers | Apple GPUs have no doubles, so they are computed in software, which is slow. AIR has no generic pointers: the compiler resolves them, or tags them where it cannot. Metal cannot start work from the GPU, so the host starts the kernels a kernel enqueues. |
-| **1.2** | OpenGL sharing with WineMetalGL, command buffers, extended sub-group functions, stronger atomics | |
+| **1.2** | Command buffers (done), OpenGL sharing with WineMetalGL, stronger atomics. The extended sub-group functions are in since 1.0. | |
 | **1.3** | Cooperative matrices, small AI number formats, Vulkan and Direct3D sharing | Some of these specifications are still changing. |
 
 ## What "fully working" can mean

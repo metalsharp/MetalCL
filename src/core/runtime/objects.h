@@ -47,7 +47,7 @@ extern std::condition_variable g_changed; // an event completed
 
 enum class Magic : uint32_t {
   Platform = 0x4d434c50, Device = 0x4d434c44, Context = 0x4d434c43, Queue = 0x4d434c51, Mem = 0x4d434c4d,
-  Sampler = 0x4d434c53, Program = 0x4d434c47, Kernel = 0x4d434c4b, Event = 0x4d434c45, Dead = 0xdeadc1c1
+  Sampler = 0x4d434c53, Program = 0x4d434c47, Kernel = 0x4d434c4b, Event = 0x4d434c45, CommandBuffer = 0x4d434c42, Dead = 0xdeadc1c1
 };
 
 template <Magic M> struct Object {
@@ -357,9 +357,10 @@ struct _cl_event : mcl::Object<mcl::Magic::Event> {
 
   // The command. encode() adds its GPU work to the queue's open command buffer; finish()
   // runs on the host when the GPU has done it. Either may be empty. If nothing is ahead of
-  // the command, direct() replaces both: the CPU does the work at once.
+  // the command, direct() replaces both: the CPU does the work at once. encode() is given the
+  // event it works for, which is another one if the command was recorded (command_buffer.mm).
   std::function<void()> direct;
-  std::function<cl_int(mcl::Queue &)> encode;
+  std::function<cl_int(mcl::Queue &, _cl_event &)> encode;
   std::function<void()> finish;
   std::vector<mcl::Ref<_cl_event>> deps;      // must be ahead of this one on the GPU
   std::vector<mcl::Ref<_cl_event>> host_deps; // must have completed
@@ -367,6 +368,7 @@ struct _cl_event : mcl::Object<mcl::Magic::Event> {
   bool enqueues = false;                      // may enqueue kernels: one at a time in a context
   bool deferred = false;                      // finish() started work that completes the command
   bool encoded = false;
+  cl_int failed = CL_SUCCESS;                 // encode() could only do a part
   std::shared_ptr<mcl::Batch> batch;
   std::vector<mcl::Ref<_cl_mem>> mems;
   std::vector<std::shared_ptr<void>> keep;
@@ -382,6 +384,7 @@ struct Batch {
   id<MTLCommandBuffer> cb;
   Residency residency;
   std::vector<Ref<_cl_event>> commands;
+  Ref<_cl_event> part; // the command whose rest is in a later batch: commitPart()
   uint64_t value = 0; // of the queue's timeline, when done
   bool committed = false, completed = false;
   size_t released = 0; // see _cl_context::released
@@ -434,6 +437,14 @@ Event newCommand(cl_command_queue q, cl_command_type type);
 // command no longer needs the application's memory, Block::Done until it has completed.
 enum class Block { No, Taken, Done };
 cl_int submit(const Event &cmd, cl_uint n, const cl_event *list, cl_event *out, Block block = Block::No);
+// For encode() of a long command: lets the GPU start on what `e` has encoded so far.
+void commitPart(Queue &q, _cl_event &e);
+// While one exists, submit() on this thread stores the command in `to` and does not queue it.
+class Recording {
+public:
+  explicit Recording(Event *to);
+  ~Recording();
+};
 void flush(cl_command_queue q);
 cl_int wait(const Event &e);
 void finishQueue(cl_command_queue q);

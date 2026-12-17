@@ -22,6 +22,7 @@ constexpr int kBatchCommands = 64;
 constexpr size_t kMaxInFlight = 256;
 constexpr size_t kReleased = 64 << 20; // memory released by the program that is worth a commit
 static thread_local bool t_in_handler = false;
+static thread_local Event *t_record = nullptr;
 
 bool logging() {
   static bool on = getenv("METALCL_LOG") != nullptr;
@@ -133,12 +134,22 @@ static void commit(cl_command_queue q) {
   Calls calls;
   uint64_t t = now();
   for (auto &c : b->commands) {
-    c->t_submit = t;
+    if (!c->t_submit) c->t_submit = t;
     setStatus(c.get(), CL_SUBMITTED, calls);
   }
   [b->cb commit];
   if (!calls.empty())
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ for (auto &c : calls) c(); });
+}
+
+void commitPart(Queue &mq, _cl_event &e) {
+  auto *q = static_cast<cl_command_queue>(&mq);
+  q->open->commands.pop_back(); // `e`, which completes with its last part
+  q->open->part = Event(&e);
+  e.t_submit = e.t_submit ?: now();
+  commit(q);
+  openBatch(mq).commands.push_back(Event(&e));
+  e.batch = q->open;
 }
 
 // Whether `e` may be encoded on `q` now. Collects the timelines its queue must wait for.
@@ -204,7 +215,7 @@ static bool pump(cl_command_queue q, Calls &calls) {
     }
     b.commands.push_back(e);
     e->batch = q->open;
-    cl_int err = e->encode ? e->encode(*q) : CL_SUCCESS;
+    cl_int err = e->encode ? e->encode(*q, *e.get()) : CL_SUCCESS;
     if (err) {
       b.commands.pop_back();
       setStatus(e.get(), err, calls);
@@ -243,12 +254,17 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
       }
     }
     uint64_t start = f->cb.GPUStartTime * 1e9, end = f->cb.GPUEndTime * 1e9;
+    if (auto &p = f->part) {
+      if (!p->t_start) p->t_start = std::max(start ? start : now(), p->t_submit);
+      if (status < 0) p->failed = status;
+      f->part = {};
+    }
     for (auto &c : f->commands) {
-      c->t_start = std::max(start ? start : now(), c->t_submit);
+      if (!c->t_start) c->t_start = std::max(start ? start : now(), c->t_submit);
       c->t_end = std::max(end, c->t_start);
       if (c->finish && status == CL_COMPLETE) c->finish();
       if (c->deferred) continue; // completed by what finish() started (enqueue.mm)
-      setStatus(c.get(), status, calls);
+      setStatus(c.get(), status == CL_COMPLETE && c->failed ? c->failed : status, calls);
     }
     f->commands.clear();
     if (f->released) {
@@ -318,7 +334,11 @@ Event newCommand(cl_command_queue q, cl_command_type type) {
   return e;
 }
 
+Recording::Recording(Event *to) { t_record = to; }
+Recording::~Recording() { t_record = nullptr; }
+
 cl_int submit(const Event &e, cl_uint n, const cl_event *list, cl_event *out, Block block) {
+  if (t_record) return *t_record = e, CL_SUCCESS;
   cl_command_queue q = e->queue.get();
   Calls calls;
   for (;;) { // bound what is in flight, without the lock: completion needs it
