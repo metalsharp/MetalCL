@@ -27,6 +27,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define API extern "C" __attribute__((visibility("default")))
@@ -112,6 +114,18 @@ bool logging();
 void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 uint64_t now(); // nanoseconds, the clock of profiling results
 
+struct IdHash {
+  size_t operator()(__unsafe_unretained id o) const { return std::hash<void *>()((__bridge void *)o); }
+};
+// What a command buffer may reach. It is kept until the command buffer has completed.
+struct Residency {
+  id<MTLResidencySet> settled, recent;
+  void attach(id<MTLCommandBuffer> cb) const {
+    if (settled) [cb useResidencySet:settled];
+    if (recent) [cb useResidencySet:recent];
+  }
+};
+
 } // namespace mcl
 
 struct _cl_platform_id : mcl::Object<mcl::Magic::Platform> {
@@ -145,11 +159,14 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   void(CL_CALLBACK *notify)(const char *, const void *, size_t, void *) = nullptr;
   void *notify_data = nullptr;
   std::vector<std::pair<void(CL_CALLBACK *)(cl_context, void *), void *>> destructors;
-  // Every allocation the GPU may reach through a pointer. Attached to all queues.
-  id<MTLResidencySet> residency;
+  // Every allocation the GPU may reach through a pointer, and whether it is in `young`.
+  // Their owners keep them until untrack(). All under residency_lock.
+  std::unordered_map<__unsafe_unretained id<MTLAllocation>, bool, mcl::IdHash> resident;
+  std::unordered_set<__unsafe_unretained id<MTLAllocation>, mcl::IdHash> young;
+  id<MTLResidencySet> settled, recent;             // nil when out of date
+  size_t settled_removed = 0, recent_removed = 0;  // bytes that they hold for nothing
+  static constexpr size_t kKeepRemoved = 16 << 20;
   std::mutex residency_lock;
-  std::atomic<bool> residency_dirty{false};
-  size_t residency_removed = 0; // bytes, since the last commit
   // Bytes the program has released while commands still use them: not in a batch on its way
   // to the GPU yet, and in those that are (under g_lock).
   std::atomic<size_t> released{0};
@@ -177,7 +194,8 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   id<MTLDevice> mtl() const { return devices[0]->mtl; }
   void track(id<MTLAllocation> a);
   void untrack(id<MTLAllocation> a);
-  void commitResidency();
+  mcl::Residency residency(); // for a command buffer that is about to be committed
+  void trimResidency();
   id<MTLBuffer> staging(size_t size, bool visible = false); // shared memory, recycled
   void recycle(id<MTLBuffer> b);
   std::optional<Svm> findSvm(const void *p);
@@ -362,6 +380,7 @@ namespace mcl {
 // One Metal command buffer and the commands in it.
 struct Batch {
   id<MTLCommandBuffer> cb;
+  Residency residency;
   std::vector<Ref<_cl_event>> commands;
   uint64_t value = 0; // of the queue's timeline, when done
   bool committed = false, completed = false;

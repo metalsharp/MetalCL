@@ -1,5 +1,6 @@
 // Contexts, and the memory the GPU may reach.
 #include "objects.h"
+#include <cmath>
 
 using namespace mcl;
 
@@ -8,21 +9,55 @@ _cl_context::~_cl_context() {
   freeAllSvm();
 }
 
-// Residency sets are not safe to change from two threads.
+// What the GPU may reach is given to each command buffer, in residency sets that never change
+// once they are made: when another process runs the GPU out of memory, the writes to what a
+// set holds can be lost if that set has changed (docs/decisions/0005). Making a set takes
+// time for each allocation in it, so there are two: `recent` is made again for every batch
+// that needs something new, and what it holds moves to `settled` when there is much of it.
 void _cl_context::track(id<MTLAllocation> a) {
   std::lock_guard l(residency_lock);
-  [residency addAllocation:a], residency_dirty = true;
+  resident[a] = true, young.insert(a);
+  recent = nil;
 }
 void _cl_context::untrack(id<MTLAllocation> a) {
   std::lock_guard l(residency_lock);
-  [residency removeAllocation:a], residency_dirty = true;
-  // The set keeps what it held until it is committed.
-  if ((residency_removed += a.allocatedSize) >= 16 << 20) [residency commit], residency_dirty = false, residency_removed = 0;
+  resident.erase(a);
+  if (young.erase(a)) {
+    recent_removed += a.allocatedSize;
+    if (recent_removed >= kKeepRemoved) recent = nil;
+  } else if ((settled_removed += a.allocatedSize) >= kKeepRemoved) {
+    settled = nil;
+  }
 }
-void _cl_context::commitResidency() {
-  if (!residency_dirty) return;
+// The sets keep what they held, and so its memory, until they go.
+void _cl_context::trimResidency() {
   std::lock_guard l(residency_lock);
-  if (residency_dirty.exchange(false)) [residency commit], residency_removed = 0;
+  if (recent_removed) recent = nil;
+}
+Residency _cl_context::residency() {
+  std::lock_guard l(residency_lock);
+  auto make = [&](auto &&fill) {
+    NSError *e = nil;
+    id<MTLResidencySet> s = [mtl() newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&e];
+    if (!s) logf("no residency set: %s", e.description.UTF8String);
+    fill(s);
+    [s commit];
+    return s;
+  };
+  if (!recent && young.size() > std::max<size_t>(64, std::sqrt(resident.size()))) {
+    for (id<MTLAllocation> a : young) resident[a] = false;
+    young.clear();
+    settled = nil;
+  }
+  if (!settled) {
+    settled_removed = 0;
+    settled = make([&](id<MTLResidencySet> s) { for (auto &[a, is_young] : resident) if (!is_young) [s addAllocation:a]; });
+  }
+  if (!recent) {
+    recent_removed = 0;
+    recent = make([&](id<MTLResidencySet> s) { for (id<MTLAllocation> a : young) [s addAllocation:a]; });
+  }
+  return {settled, recent};
 }
 
 // Staging buffers come in powers of two, and a few are kept.
@@ -79,12 +114,7 @@ static cl_context makeContext(const cl_context_properties *props, std::vector<cl
   c->properties = std::move(list);
   c->notify = notify, c->notify_data = data;
   @autoreleasepool {
-    auto d = [MTLResidencySetDescriptor new];
-    NSError *e = nil;
-    c->residency = [c->mtl() newResidencySetWithDescriptor:d error:&e];
-    if (!c->residency) return delete c, fail(CL_OUT_OF_RESOURCES);
     c->track(c->devices[0]->samplers);
-    [c->residency commit];
   }
   if (err) *err = CL_SUCCESS;
   return c;
