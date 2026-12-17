@@ -117,7 +117,8 @@ static void commit(cl_command_queue q) {
     q->context->reclaim.push_back({q, b});
   }
   [b->cb encodeSignalEvent:q->timeline value:b->value];
-  q->context->commitResidency();
+  b->residency = q->context->residency();
+  b->residency.attach(b->cb);
   q->in_flight.push_back(b);
   Ref<_cl_command_queue> keep(q);
   [b->cb addCompletedHandler:^(id<MTLCommandBuffer>) {
@@ -273,7 +274,7 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
       std::erase_if(q->context->reclaim, [&](auto &r) { return r.second == f; });
     }
   }
-  if (q->in_flight.empty()) q->context->commitResidency();
+  if (q->in_flight.empty()) q->context->trimResidency();
   pumpAll(calls);
 }
 
@@ -482,7 +483,6 @@ static cl_command_queue makeQueue(cl_context ctx, cl_device_id dev, cl_command_q
     q->mtl = [dev->mtl newCommandQueueWithMaxCommandBufferCount:kMaxInFlight + 64];
     q->timeline = [dev->mtl newSharedEvent];
     q->fence = [dev->mtl newFence];
-    [q->mtl addResidencySet:ctx->residency];
   }
   if (!q->mtl) return unref(q), fail(CL_OUT_OF_RESOURCES);
   if (q->onDevice())
