@@ -12,7 +12,7 @@ Written 2026-12-15. Statements marked *(probed)* were tested that day on an Appl
 
 ## Where it stands (2026-12-16)
 
-**[1.0.0 is released](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.0)**: all ten days are done. [1.0.1](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.1) fixes native hashcat with small wordlists, and [1.0.3](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.3) is the same code signed with a Developer ID and notarized, so a browser download opens without a warning (1.0.2 was notarized too, but Gatekeeper refused two of its Mac libraries). **[1.1.0](https://github.com/metalsharp/MetalCL/releases/tag/v1.1.0)** adds double precision and the optional features of OpenCL C 2.0 and 3.0, listed under [After 1.0.0](#after-100). Homebrew and the MetalSharp-Wine pull request carry 1.1.0.
+**[1.0.0 is released](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.0)**: all ten days are done. [1.0.1](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.1) fixes native hashcat with small wordlists, and [1.0.3](https://github.com/metalsharp/MetalCL/releases/tag/v1.0.3) is the same code signed with a Developer ID and notarized, so a browser download opens without a warning (1.0.2 was notarized too, but Gatekeeper refused two of its Mac libraries). **[1.1.0](https://github.com/metalsharp/MetalCL/releases/tag/v1.1.0)** adds double precision and the optional features of OpenCL C 2.0 and 3.0, listed under [After 1.0.0](#after-100). **[1.3.0](https://github.com/metalsharp/MetalCL/releases/tag/v1.3.0)** adds what was planned for 1.2 and 1.3, which completes this roadmap. Homebrew carries 1.3.0, the MetalSharp-Wine pull request 1.1.0. Vulkan sharing also waits for releases of MetalVulkan and MetalSharp-Wine, and OpenGL sharing for one of WineMetalGL.
 
 - **Everything in [What 1.0.0 must contain](#what-100-must-contain) is in**, including coarse-grained SVM for 64-bit programs. Read-write images, planned for 1.2, are in 1.0.0 too.
 - **Conformance:** every test that applies passes on macOS, from OpenCL C (2,651) and from SPIR-V (2,580). In Wine the only failures come from Wine's C library and, in arm64 Wine's 32-bit mode, from FEX's reduced-precision x87. [Results](docs/conformance.md).
@@ -238,8 +238,8 @@ Two parallel tracks:
 | Release | Contents | Main difficulty |
 |---|---|---|
 | **1.1** (released) | Double precision, generic address space, program-scope variables, work-group collectives, pipes, enqueuing kernels from kernels, mipmaps, fine-grained SVM buffers | Apple GPUs have no doubles, so they are computed in software, which is slow. AIR has no generic pointers: the compiler resolves them, or tags them where it cannot. Metal cannot start work from the GPU, so the host starts the kernels a kernel enqueues. |
-| **1.2** | Command buffers (done), 64-bit atomics (done), OpenGL sharing with WineMetalGL (done). The extended sub-group functions are in since 1.0. | |
-| **1.3** | Cooperative matrices (done), small AI number formats (done: bfloat16 and float8), Vulkan and Direct3D sharing (done) | Some of these specifications are still changing. |
+| **1.2** (released in 1.3.0) | Command buffers, 64-bit atomics, OpenGL sharing with WineMetalGL. The extended sub-group functions are in since 1.0. | |
+| **1.3** (released) | Cooperative matrices, small AI number formats (bfloat16 and float8), Vulkan and Direct3D sharing | Some of these specifications are still changing. |
 
 ## What "fully working" can mean
 
