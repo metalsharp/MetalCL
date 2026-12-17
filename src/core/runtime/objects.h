@@ -171,6 +171,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   std::vector<cl_command_queue> device_queues;
   cl_command_queue default_device_queue = nullptr;
   id<MTLBuffer> device_events;
+  cl_event enqueuer = nullptr; // the kernel that may be enqueuing now, not a reference; under g_lock
 
   ~_cl_context();
   id<MTLDevice> mtl() const { return devices[0]->mtl; }
@@ -345,6 +346,7 @@ struct _cl_event : mcl::Object<mcl::Magic::Event> {
   std::vector<mcl::Ref<_cl_event>> deps;      // must be ahead of this one on the GPU
   std::vector<mcl::Ref<_cl_event>> host_deps; // must have completed
   bool hold = false;                          // later commands wait for finish()
+  bool enqueues = false;                      // may enqueue kernels: one at a time in a context
   bool deferred = false;                      // finish() started work that completes the command
   bool encoded = false;
   std::shared_ptr<mcl::Batch> batch;

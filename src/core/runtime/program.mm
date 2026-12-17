@@ -761,7 +761,7 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
   bool enqueues = info.uses_enqueue;
   if (enqueues) {
     r->device_queue = defaultDeviceQueue(c);
-    e->hold = true; // what it enqueues runs before the commands after it
+    e->hold = e->enqueues = true; // what it enqueues runs before the commands after it
   }
   MTLSize groups = MTLSizeMake(r->num_groups[0], r->num_groups[1], r->num_groups[2]);
   e->encode = [=, ep = e.get(), root = std::move(root)](Queue &mq) mutable -> cl_int {
