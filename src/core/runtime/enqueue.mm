@@ -32,7 +32,7 @@ struct Children : std::enable_shared_from_this<Children> {
   void *hostAddress(uint64_t gpu, size_t size) {
     cl_context c = context();
     std::lock_guard l(c->residency_lock);
-    for (id<MTLAllocation> a in c->residency.allAllocations) {
+    for (auto &[a, young] : c->resident) {
       if (![(id)a conformsToProtocol:@protocol(MTLBuffer)]) continue;
       id<MTLBuffer> b = (id<MTLBuffer>)a;
       if (gpu >= b.gpuAddress && gpu + size <= b.gpuAddress + b.length && b.storageMode == MTLStorageModeShared)
@@ -220,11 +220,13 @@ struct Children : std::enable_shared_from_this<Children> {
       ran.push_back(std::move(r));
     }
     [enc endEncoding];
-    c->commitResidency();
+    auto reach = c->residency();
+    reach.attach(cb);
     auto self = shared_from_this();
     auto exe_ = exe;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
       uint64_t start = done.GPUStartTime * 1e9, end = done.GPUEndTime * 1e9;
+      (void)reach;
       bool ok = done.status == MTLCommandBufferStatusCompleted;
       if (!ok) logf("children failed: %s", done.error.description.UTF8String);
       for (id<MTLBuffer> pb : prints) {
