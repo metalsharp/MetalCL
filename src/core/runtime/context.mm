@@ -7,6 +7,7 @@ using namespace mcl;
 _cl_context::~_cl_context() {
   for (auto i = destructors.rbegin(); i != destructors.rend(); ++i) i->first(this, i->second);
   freeAllSvm();
+  unshareGl(this);
 }
 
 // What the GPU may reach is given to each command buffer, in residency sets that never change
@@ -96,6 +97,8 @@ static cl_context makeContext(const cl_context_properties *props, std::vector<cl
   if (!notify && data) return fail(CL_INVALID_VALUE);
   std::vector<cl_context_properties> list;
   std::set<cl_context_properties> seen;
+  cl_context_properties gl = 0;
+  bool sharing = false;
   for (auto *p = props; p; p += 2) {
     list.push_back(*p);
     if (!*p) break;
@@ -105,14 +108,21 @@ static cl_context makeContext(const cl_context_properties *props, std::vector<cl
       if (!valid((cl_platform_id)p[1])) return fail(CL_INVALID_PLATFORM);
     } else if (*p == CL_CONTEXT_INTEROP_USER_SYNC) {
       if (p[1] != CL_TRUE && p[1] != CL_FALSE) return fail(CL_INVALID_PROPERTY);
+    } else if (*p == CL_GL_CONTEXT_KHR) {
+      gl = p[1];
+    } else if (*p == CL_WGL_HDC_KHR) {
+      sharing = p[1];
     } else {
       return fail(CL_INVALID_PROPERTY);
     }
   }
+  if (sharing && !gl) return fail(CL_INVALID_GL_SHAREGROUP_REFERENCE_KHR);
   auto *c = new _cl_context;
   c->devices = std::move(devices);
   c->properties = std::move(list);
   c->notify = notify, c->notify_data = data;
+  if (gl)
+    if (cl_int e = shareGl(c, gl)) return delete c, fail(e);
   @autoreleasepool {
     c->track(c->devices[0]->samplers);
   }

@@ -11,6 +11,7 @@
 #define CL_USE_DEPRECATED_OPENCL_2_2_APIS
 #include <CL/cl.h>
 #include <CL/cl_ext.h>
+#include <CL/cl_gl.h>
 #include <CL/cl_icd.h>
 #import <Metal/Metal.h>
 #include "../../../include/metalcl/client.h"
@@ -187,6 +188,9 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   std::atomic<int> device_running{0}; // kernels whose children are still to run
   std::vector<cl_command_queue> device_queues;
   cl_command_queue default_device_queue = nullptr;
+  void *gl_group = nullptr;               // the OpenGL objects it shares, or null: gl_sharing.mm
+  std::map<void *, int> gl_resident;      // their storage, by its memory objects; under gl_lock
+  std::mutex gl_lock;
   id<MTLBuffer> device_events;
   cl_event enqueuer = nullptr; // the kernel that may be enqueuing now, not a reference; under g_lock
 
@@ -214,6 +218,19 @@ struct Mapping {
   cl_map_flags flags;
   id<MTLBuffer> staging; // images
   size_t row_pitch, slice_pitch;
+};
+} // namespace mcl
+
+namespace mcl {
+struct GlObject { // gl_sharing.mm
+  mcl::Ref<_cl_context> context;
+  void *object = nullptr; // wmgl_shared_object
+  id<MTLResource> storage;
+  cl_gl_object_type type = 0;
+  cl_GLuint name = 0;
+  cl_GLenum target = 0;
+  cl_GLint level = 0;
+  ~GlObject();
 };
 } // namespace mcl
 
@@ -246,6 +263,8 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   cl_image_desc desc{};
   size_t pixel = 0, row_pitch = 0, slice_pitch = 0;
   id<MTLBuffer> descriptor; // mcl::ImageDescriptor
+
+  std::unique_ptr<mcl::GlObject> gl; // made from an OpenGL object
 
   std::atomic<int> arg_refs{0}; // the references that kernel arguments hold
   std::atomic<bool> announced{false};
@@ -482,6 +501,15 @@ bool offersSvm(cl_device_id d);
 // image.mm
 MTLPixelFormat pixelFormat(const cl_image_format &f, size_t *pixel);
 cl_int unmapImage(cl_command_queue q, cl_mem m, const Mapping &map, cl_uint n, const cl_event *list, cl_event *ev);
+
+// An image over `t`, which has the image's shape.
+cl_mem imageFromTexture(cl_context c, cl_mem_flags flags, id<MTLTexture> t, const cl_image_desc &d, cl_int *err);
+
+// gl_sharing.mm
+bool offersGlSharing();
+// Sets the context's OpenGL objects from CL_GL_CONTEXT_KHR's value.
+cl_int shareGl(cl_context c, cl_context_properties context);
+void unshareGl(cl_context c);
 
 const void *extensionAddress(const char *name);
 

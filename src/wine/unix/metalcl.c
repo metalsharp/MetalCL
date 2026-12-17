@@ -1,6 +1,8 @@
 /* metalcl.so: hands the program's calls to libMetalCL.dylib, its callbacks to the thread
  * that metalcl.dll keeps for them, and a 32-bit program's objects memory it can address. */
 #include "metalcl_unix.h"
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdio.h>
 
@@ -256,10 +258,26 @@ static void low_free( void *memory, size_t size )
     pthread_mutex_unlock( &memory_lock );
 }
 
+/* An HGLRC of WineMetalGL's as its share group: WineMetalGL's unix library knows its handles. */
+static void *gl_share_group( size_t context )
+{
+    static void *(*share_group)( UINT64 context );
+    uint32_t i, count = _dyld_image_count();
+
+    for (i = 0; !share_group && i < count; i++)
+    {
+        const char *path = _dyld_get_image_name( i ), *name = path ? strrchr( path, '/' ) : NULL;
+        void *module;
+        if (!name || strcmp( name, "/winemetalgl.so" ) || !(module = dlopen( path, RTLD_LAZY | RTLD_NOLOAD ))) continue;
+        share_group = (void *(*)( UINT64 ))dlsym( module, "wmgl_wine_share_group" );
+    }
+    return share_group ? share_group( context ) : NULL;
+}
+
 NTSTATUS mcl_unix_init( void *args )
 {
     const struct init_params *params = args;
-    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL, print, build_options };
+    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL, print, build_options, gl_share_group };
 
     if (params->pointer_size != sizeof(void *))
     {

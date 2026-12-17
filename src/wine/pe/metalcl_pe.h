@@ -26,6 +26,7 @@
 
 NTSTATUS mcl_call( unsigned int code, void *params );
 void mcl_start_callbacks(void);
+void mcl_flush_gl(void);
 char *mcl_host_options( const char *options );
 UINT64 mcl_svm_free_record( void (CL_CALLBACK *function)( cl_command_queue, cl_uint, void *[], void * ), void *data,
                             cl_uint count, void **pointers );

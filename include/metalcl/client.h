@@ -19,6 +19,10 @@ struct mcl_client {
     /* For the build call this thread is making: its options with paths as macOS has them,
      * or NULL to use them as they are. */
     const char *(*build_options)( void );
+    /* For OpenGL sharing: what the program gave as CL_GL_CONTEXT_KHR, as a wmgl_share_group of
+     * WineMetalGL (winemetalgl/driver.h), which the caller releases, or NULL if it is not a
+     * context of WineMetalGL's. Without this function it is taken as a wmgl_context. */
+    void *(*gl_share_group)( size_t context );
 };
 
 /* Before any other call. Returns 0, or -1 if the library does not know the struct's size. */

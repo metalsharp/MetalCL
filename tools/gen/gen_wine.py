@@ -47,6 +47,8 @@ INFO = {  # queries whose results are pointer-sized
     "clGetEventInfo": "COMMAND_QUEUE CONTEXT",
     "clGetEventProfilingInfo": "",
     "clGetCommandBufferInfo": "QUEUES_KHR CONTEXT_KHR",
+    "clGetGLTextureInfo": "",
+    "clGetGLContextInfo": "ALL",
 }
 PREFIX = {"clGetDeviceInfo": "DEVICE", "clGetContextInfo": "CONTEXT", "clGetCommandQueueInfo": "QUEUE", "clGetMemObjectInfo": "MEM",
           "clGetImageInfo": "IMAGE", "clGetSamplerInfo": "SAMPLER", "clGetProgramInfo": "PROGRAM", "clGetProgramBuildInfo": "PROGRAM",
@@ -56,6 +58,9 @@ CALLBACK = {"clCreateContext": "context_error", "clCreateContextFromType": "cont
             "clLinkProgram": "program", "clSetEventCallback": "event", "clSetMemObjectDestructorCallback": "object",
             "clSetContextDestructorCallback": "object", "clSetProgramReleaseCallback": "object", "clEnqueueSVMFree": "svm_free"}
 PATHS = {"clBuildProgram", "clCompileProgram"}  # their options can name directories
+# These look at OpenGL objects: the calls that WineMetalGL has put together for later run first.
+USES_GL = {"clCreateFromGLBuffer", "clCreateFromGLTexture", "clCreateFromGLTexture2D", "clCreateFromGLTexture3D",
+           "clCreateFromGLRenderbuffer", "clEnqueueAcquireGLObjects", "clEnqueueReleaseGLObjects"}
 HAND_WRITTEN = {"clGetExtensionFunctionAddress", "clGetExtensionFunctionAddressForPlatform"}
 
 src = "".join(open(f).read() for f in a.sources)
@@ -80,10 +85,6 @@ for m in re.finditer(r"<command\b[^>]*>(.*?)</command>", xml, re.S):
         t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", re.sub(r"<name>.*", "", q, flags=re.S))).strip()
         params.append((n, t + ("*" if arr else ""), None))
     funcs[name] = (ret, params)
-# The header's typedefs of the OpenGL functions, which the runtime does not have.
-GL = ["clCreateFromGLBuffer", "clCreateFromGLTexture", "clCreateFromGLRenderbuffer", "clGetGLObjectInfo", "clGetGLTextureInfo",
-      "clEnqueueAcquireGLObjects", "clEnqueueReleaseGLObjects", "clCreateFromGLTexture2D", "clCreateFromGLTexture3D"]
-
 names = sorted(n for n in have if n in funcs and n not in HAND_WRITTEN)
 missing = sorted(have - set(funcs) - HAND_WRITTEN)
 assert not missing, f"not in cl.xml: {missing}"
@@ -129,7 +130,7 @@ for n in names:
             before.append(f"    p.{p} = WIDEN( {p}, input_value_size / sizeof(size_t) );")
             before.append(f"    p.input_value_size = INFO_SIZE( input_value_size );")
         elif (base in HANDLES or base == "size_t") and (const or p == "queues") or stars == 2:
-            count = ("num_devices" if n == "clCreateProgramWithBinary" else COUNT.get(p)) or ("work_dim" if "work" in p else "3" if re.search("origin|region", p) else None)
+            count = ("num_devices" if n == "clCreateProgramWithBinary" else "num_objects" if n.endswith("GLObjects") and p == "mem_objects" else COUNT.get(p)) or ("work_dim" if "work" in p else "3" if re.search("origin|region", p) else None)
             assert count, (n, p, t)
             before.append(f"    p.{p} = WIDEN( {p}, {count} );")
         elif base in HANDLES or base == "size_t":
@@ -140,6 +141,8 @@ for n in names:
             before.append(f"    p.{p} = (ULONG_PTR){p};")
     sig = f"{ret} CL_API_CALL {n}( {', '.join(decl(*p) for p in params) or 'void'} )"
     P.append(f"{sig}\n{{\n    struct {n}_params p;\n    SCRATCH;\n")
+    if n in USES_GL:
+        P.append("    mcl_flush_gl();")
     P += before
     if n in PATHS:
         P.append("    char *host_options = mcl_host_options( options );\n    p.host_options = (ULONG_PTR)host_options;")
@@ -201,25 +204,16 @@ const unixlib_entry_t __wine_unix_call_funcs[] = { FUNCS };
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] = { FUNCS };
 """)
 
-# OpenGL sharing: exported, as from any opencl.dll, and refused.
-for n in GL:
-    ret, params = funcs[n]
-    P.append(f"{ret} CL_API_CALL {n}( {', '.join(decl(*p) for p in params)} )\n{{")
-    if ret == "cl_int":
-        P.append("    return CL_INVALID_OPERATION;\n}\n")
-    else:
-        P.append("    if (errcode_ret) *errcode_ret = CL_INVALID_OPERATION;\n    return NULL;\n}\n")
-
 icd = open(a.icd).read()
 body = icd[icd.index("typedef struct _cl_icd_dispatch {"):icd.index("} cl_icd_dispatch;")]
 body = re.sub(r"#else.*?#endif", "#endif", body, flags=re.S)
 table = [x for x in re.findall(r"\*?\s*(cl\w+);", body) if not x.endswith("_icd2_tag")]
 known = set(names) | HAND_WRITTEN
 P.append("const void *const mcl_dispatch[] =\n{\n" + "".join(f"    {x if x in known else 'NULL'}, /* {x} */\n" if x not in known else f"    {x},\n" for x in table) + "};\n")
-ext = [n for n in names if n.endswith("KHR")]
+ext = [n for n in names if n.endswith("KHR") or "GL" in n]
 P.append("const struct mcl_extension mcl_extensions[] =\n{\n" + "".join(f'    {{ "{n}", {n} }},\n' for n in ext) + "    { NULL, NULL }\n};\n")
 
-exports = sorted([n for n in names if not n.endswith("KHR")] + list(HAND_WRITTEN) + GL + ["clIcdGetPlatformIDsKHR"])
+exports = sorted([n for n in names if not n.endswith("KHR")] + list(HAND_WRITTEN) + ["clIcdGetPlatformIDsKHR"])
 open(os.path.join(a.out, "params.gen.h"), "w").write("\n".join(H))
 open(os.path.join(a.out, "pe.gen.c"), "w").write("\n".join(P))
 open(os.path.join(a.out, "unix.gen.c"), "w").write("\n".join(U))

@@ -197,6 +197,40 @@ static cl_int checkDesc(cl_context c, cl_mem_flags flags, const cl_image_desc *d
   return CL_SUCCESS;
 }
 
+// Makes the descriptor of an image that has its texture.
+static bool describe(cl_mem m, size_t height, size_t layers) {
+  cl_context c = m->context.get();
+  m->descriptor = [c->mtl() newBufferWithLength:sizeof(ImageDescriptor) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+  if (!m->descriptor) return false;
+  c->track(m->descriptor);
+  ImageDescriptor id{};
+  MTLResourceID rid = m->texture.gpuResourceID;
+  memcpy(&id.texture, &rid, 8);
+  id.width = m->desc.image_width, id.height = height, id.depth = m->type == CL_MEM_OBJECT_IMAGE3D ? layers : 1, id.array_size = layers;
+  cl_channel_order o = m->format.image_channel_order;
+  id.order = o, id.type = m->format.image_channel_data_type, id.samples = 1, id.levels = std::max(m->desc.num_mip_levels, 1u);
+  id.flags = o == CL_RGBA || o == CL_BGRA || o == CL_sRGBA || o == CL_sBGRA ? 0 : kImageNoAlpha;
+  memcpy(m->descriptor.contents, &id, sizeof id);
+  return true;
+}
+
+cl_mem mcl::imageFromTexture(cl_context c, cl_mem_flags flags, id<MTLTexture> t, const cl_image_desc &d, cl_int *err) {
+  const Format *f = nullptr;
+  for (auto &x : kFormats)
+    if (x.mtl == t.pixelFormat && x.cl.image_channel_order != CL_DEPTH) f = &x;
+  if (!f) return *err = CL_INVALID_IMAGE_FORMAT_DESCRIPTOR, nullptr;
+  size_t h = std::max<size_t>(d.image_height, 1), layers = std::max<size_t>({d.image_array_size, d.image_depth, 1});
+  auto *m = new _cl_mem;
+  m->context = Ref<_cl_context>(c);
+  m->type = d.image_type, m->flags = flags, m->format = f->cl, m->desc = d, m->pixel = f->size;
+  m->row_pitch = d.image_width * f->size, m->slice_pitch = m->row_pitch * h;
+  m->size = m->slice_pitch * layers;
+  m->texture = t;
+  c->track(t);
+  if (!describe(m, h, layers)) return unref(m), *err = CL_MEM_OBJECT_ALLOCATION_FAILURE, nullptr;
+  return m;
+}
+
 static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_flags flags, const cl_image_format *f, const cl_image_desc *d, void *host, cl_int *err) {
   auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
   if (!valid(c)) return fail(CL_INVALID_CONTEXT);
@@ -275,6 +309,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
       m->parent = Ref<_cl_mem>(from);
       m->buffer = from->buffer, m->offset = from->offset;
       m->shadow = from->shadow, m->host_ptr = from->host_ptr;
+      td.hazardTrackingMode = from->buffer.hazardTrackingMode; // OpenGL's are tracked
       m->texture = [from->buffer newTextureWithDescriptor:td offset:from->offset bytesPerRow:hr];
     } else if (from) { // another view of a 2D image, such as sRGB
       if (from->desc.image_width != d->image_width || from->desc.image_height != d->image_height) return bad(CL_INVALID_IMAGE_DESCRIPTOR);
@@ -294,17 +329,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
       else b.r[1] = h, b.r[2] = layers;
       hostImage(m, b, (uint8_t *)host, b.layered_1d ? Pitch{hs, hs} : Pitch{hr, hs}, true);
     }
-    m->descriptor = [dev newBufferWithLength:sizeof(ImageDescriptor) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-    if (!m->descriptor) return bad(CL_MEM_OBJECT_ALLOCATION_FAILURE);
-    c->track(m->descriptor);
-    ImageDescriptor id{};
-    MTLResourceID rid = m->texture.gpuResourceID;
-    memcpy(&id.texture, &rid, 8);
-    id.width = d->image_width, id.height = h, id.depth = d->image_type == CL_MEM_OBJECT_IMAGE3D ? layers : 1, id.array_size = layers;
-    id.order = f->image_channel_order, id.type = f->image_channel_data_type, id.samples = 1, id.levels = levels;
-    bool alpha = f->image_channel_order == CL_RGBA || f->image_channel_order == CL_BGRA || f->image_channel_order == CL_sRGBA || f->image_channel_order == CL_sBGRA;
-    id.flags = alpha ? 0 : kImageNoAlpha;
-    memcpy(m->descriptor.contents, &id, sizeof id);
+    if (!describe(m, h, layers)) return bad(CL_MEM_OBJECT_ALLOCATION_FAILURE);
   }
   if (err) *err = CL_SUCCESS;
   return m;

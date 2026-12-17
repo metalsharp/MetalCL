@@ -244,6 +244,15 @@ static BOOL CALLBACK start_callback_thread( INIT_ONCE *once, void *param, void *
     return TRUE;
 }
 
+/* WineMetalGL runs some OpenGL calls later, together: glFlush has them run now. */
+void mcl_flush_gl(void)
+{
+    static void (WINAPI *flush)(void);
+    HMODULE module;
+    if (!flush && (module = GetModuleHandleW( L"winemetalgl.dll" ))) flush = (void *)GetProcAddress( module, "glFlush" );
+    if (flush) flush();
+}
+
 void mcl_start_callbacks(void)
 {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;

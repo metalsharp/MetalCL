@@ -42,6 +42,16 @@ void *CL_API_CALL clGetExtensionFunctionAddress(const char *name) {
   E(clCommandNDRangeKernelKHR);
   E(clCommandSVMMemcpyKHR);
   E(clCommandSVMMemFillKHR);
+  E(clGetGLContextInfoKHR);
+  E(clCreateFromGLBuffer);
+  E(clCreateFromGLTexture);
+  E(clCreateFromGLTexture2D);
+  E(clCreateFromGLTexture3D);
+  E(clCreateFromGLRenderbuffer);
+  E(clGetGLObjectInfo);
+  E(clGetGLTextureInfo);
+  E(clEnqueueAcquireGLObjects);
+  E(clEnqueueReleaseGLObjects);
 #undef E
   return nullptr;
 }
