@@ -55,6 +55,7 @@ The runner leaves these out, since they need another driver. Start their program
 | [`direct3d_sharing.c`](../tests/gpu/direct3d_sharing.c) | Buffers, subresources of texture arrays and 3D textures that Direct3D 11 and kernels use in turns, and every error the extension specifies. A Windows program. |
 | [`binary_update.c`](../tests/gpu/binary_update.c) | Programs from binaries |
 | [`predefined.c`](../tests/gpu/predefined.c) | Kernels see the platform macros the program was compiled with, so a structure declared under `__APPLE__` has one layout on both sides. Run it as a Windows program and then natively, with one cache: the two must not share a build. |
+| [`program_quirks.c`](../tests/gpu/program_quirks.c) | What single programs need: Apple's undocumented `-cl-enable-amd64`, and `METALCL_HIDE_EXTENSIONS` |
 
 `METALCL_CALLS=1 METALCL_CACHE=0` makes any test use function calls in place of inlining, which otherwise only very large kernels do.
 

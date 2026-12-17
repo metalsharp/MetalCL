@@ -32,7 +32,8 @@ bool BuildOptions::parse(const std::string &options, bool link, std::string &log
       "-cl-finite-math-only",          "-cl-fast-relaxed-math", "-cl-strict-aliasing", "-Werror"};
   static const llvm::StringSet<> ignored = {"-cl-denorms-are-zero", "-cl-kernel-arg-info", "-cl-uniform-work-group-size",
                                             "-cl-no-subgroup-ifp",  "-g",                  "-enable-link-options",
-                                            "-cl-nv-verbose",       "-O0", "-O1", "-O2", "-O3"};
+                                            "-cl-nv-verbose",       "-O0", "-O1", "-O2", "-O3",
+                                            "-cl-enable-amd64"}; // Apple's takes it too; Houdini passes it
   for (size_t i = 0; i < t.size(); i++) {
     const std::string &o = t[i];
     auto value = [&](size_t prefix) -> std::string {

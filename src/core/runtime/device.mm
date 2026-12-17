@@ -31,13 +31,28 @@ static std::string externalExtensions() {
   return s;
 }
 
+// METALCL_HIDE_EXTENSIONS: extensions, with commas between them, that a program should not see because it uses them
+// wrongly. They work all the same.
+static std::string shown(const std::string &all) {
+  const char *setting = getenv("METALCL_HIDE_EXTENSIONS");
+  if (!setting) return all;
+  std::string hidden = "," + std::string(setting) + ",", s;
+  for (size_t i = 0, j; i < all.size(); i = j + 1) {
+    j = std::min(all.find(' ', i), all.size());
+    std::string name = all.substr(i, j - i);
+    if (hidden.find("," + name + ",") == std::string::npos) s += (s.empty() ? "" : " ") + name;
+  }
+  return s;
+}
+
 // OpenGL sharing is there when the program uses WineMetalGL.
 static const char *deviceExtensions() {
-  static const std::string usual = std::string(kDeviceExtensions) + externalExtensions(), all = usual + " cl_khr_gl_sharing";
+  static const std::string have = std::string(kDeviceExtensions) + externalExtensions(), usual = shown(have),
+                           all = shown(have + " cl_khr_gl_sharing");
   return (offersGlSharing() ? all : usual).c_str();
 }
 static const char *platformExtensions() {
-  static const std::string all = std::string(kPlatformExtensions) + externalExtensions();
+  static const std::string all = shown(std::string(kPlatformExtensions) + externalExtensions());
   return all.c_str();
 }
 
