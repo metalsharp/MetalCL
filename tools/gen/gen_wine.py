@@ -34,7 +34,7 @@ INFO = {  # queries whose results are pointer-sized
                        "SPIRV_EXTENDED_INSTRUCTION_SETS SPIRV_EXTENSIONS",
     "clGetContextInfo": "DEVICES PROPERTIES",
     "clGetCommandQueueInfo": "CONTEXT DEVICE DEVICE_DEFAULT",
-    "clGetMemObjectInfo": "SIZE HOST_PTR CONTEXT ASSOCIATED_MEMOBJECT OFFSET",
+    "clGetMemObjectInfo": "SIZE HOST_PTR CONTEXT ASSOCIATED_MEMOBJECT OFFSET D3D10_RESOURCE_KHR D3D11_RESOURCE_KHR",
     "clGetImageInfo": "ELEMENT_SIZE ROW_PITCH SLICE_PITCH WIDTH HEIGHT DEPTH ARRAY_SIZE BUFFER",
     "clGetPipeInfo": "",
     "clGetSamplerInfo": "CONTEXT",
@@ -64,6 +64,13 @@ PATHS = {"clBuildProgram", "clCompileProgram"}  # their options can name directo
 USES_GL = {"clCreateFromGLBuffer", "clCreateFromGLTexture", "clCreateFromGLTexture2D", "clCreateFromGLTexture3D",
            "clCreateFromGLRenderbuffer", "clEnqueueAcquireGLObjects", "clEnqueueReleaseGLObjects"}
 HAND_WRITTEN = {"clGetExtensionFunctionAddress", "clGetExtensionFunctionAddressForPlatform"}
+DIRECT3D = {f"cl{n}KHR" for v in ("D3D10", "D3D11") for n in (f"GetDeviceIDsFrom{v}", f"CreateFrom{v}Buffer", f"CreateFrom{v}Texture2D",
+            f"CreateFrom{v}Texture3D", f"EnqueueAcquire{v}Objects", f"EnqueueRelease{v}Objects")}  # direct3d.c
+# The generated function is core_*, and a hand-written one calls it.
+WRAPPED = {"clReleaseMemObject"}
+PRIVATE = {"clHandOverDirect3DObjectsMCL": ("cl_int", [("command_queue", "cl_command_queue", None), ("command_type", "cl_command_type", None),
+    ("finish", "cl_bool", None), ("num_objects", "cl_uint", None), ("mem_objects", "const cl_mem*", None),
+    ("num_events_in_wait_list", "cl_uint", None), ("event_wait_list", "const cl_event*", None), ("event", "cl_event*", None)])}
 
 src = "".join(open(f).read() for f in a.sources)
 have = set(re.findall(r"CL_API_CALL (cl[A-Z]\w+)\(", src))
@@ -87,6 +94,7 @@ for m in re.finditer(r"<command\b[^>]*>(.*?)</command>", xml, re.S):
         t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", re.sub(r"<name>.*", "", q, flags=re.S))).strip()
         params.append((n, t + ("*" if arr else ""), None))
     funcs[name] = (ret, params)
+funcs.update(PRIVATE)
 names = sorted(n for n in have if n in funcs and n not in HAND_WRITTEN)
 missing = sorted(have - set(funcs) - HAND_WRITTEN)
 assert not missing, f"not in cl.xml: {missing}"
@@ -132,7 +140,7 @@ for n in names:
             before.append(f"    p.{p} = WIDEN( {p}, input_value_size / sizeof(size_t) );")
             before.append(f"    p.input_value_size = INFO_SIZE( input_value_size );")
         elif (base in HANDLES or base == "size_t") and (const or p == "queues") or stars == 2:
-            count = ("num_devices" if n == "clCreateProgramWithBinary" else "num_objects" if n.endswith("GLObjects") and p == "mem_objects" else COUNT.get(p)) or ("work_dim" if "work" in p else "3" if re.search("origin|region", p) else None)
+            count = ("num_devices" if n == "clCreateProgramWithBinary" else "num_objects" if p == "mem_objects" and any(x[0] == "num_objects" for x in params) else COUNT.get(p)) or ("work_dim" if "work" in p else "3" if re.search("origin|region", p) else None)
             assert count, (n, p, t)
             before.append(f"    p.{p} = WIDEN( {p}, {count} );")
         elif base in HANDLES or base == "size_t":
@@ -141,7 +149,7 @@ for n in names:
             after.append(f"    NARROW( {p}, p.{p}, {count} );")
         else:
             before.append(f"    p.{p} = (ULONG_PTR){p};")
-    sig = f"{ret} CL_API_CALL {n}( {', '.join(decl(*p) for p in params) or 'void'} )"
+    sig = f"{ret} CL_API_CALL {'core_' if n in WRAPPED else ''}{n}( {', '.join(decl(*p) for p in params) or 'void'} )"
     P.append(f"{sig}\n{{\n    struct {n}_params p;\n    SCRATCH;\n")
     if n in USES_GL:
         P.append("    mcl_flush_gl();")
@@ -210,12 +218,12 @@ icd = open(a.icd).read()
 body = icd[icd.index("typedef struct _cl_icd_dispatch {"):icd.index("} cl_icd_dispatch;")]
 body = re.sub(r"#else.*?#endif", "#endif", body, flags=re.S)
 table = [x for x in re.findall(r"\*?\s*(cl\w+);", body) if not x.endswith("_icd2_tag")]
-known = set(names) | HAND_WRITTEN
+known = set(names) | HAND_WRITTEN | DIRECT3D
 P.append("const void *const mcl_dispatch[] =\n{\n" + "".join(f"    {x if x in known else 'NULL'}, /* {x} */\n" if x not in known else f"    {x},\n" for x in table) + "};\n")
-ext = [n for n in names if n.endswith("KHR") or "GL" in n]
+ext = [n for n in names if n.endswith("KHR") or "GL" in n] + sorted(DIRECT3D)
 P.append("const struct mcl_extension mcl_extensions[] =\n{\n" + "".join(f'    {{ "{n}", {n} }},\n' for n in ext) + "    { NULL, NULL }\n};\n")
 
-exports = sorted([n for n in names if not n.endswith("KHR")] + list(HAND_WRITTEN) + ["clIcdGetPlatformIDsKHR"])
+exports = sorted([n for n in names if not n.endswith("KHR") and n not in PRIVATE] + list(HAND_WRITTEN) + ["clIcdGetPlatformIDsKHR"])
 open(os.path.join(a.out, "params.gen.h"), "w").write("\n".join(H))
 open(os.path.join(a.out, "pe.gen.c"), "w").write("\n".join(P))
 open(os.path.join(a.out, "unix.gen.c"), "w").write("\n".join(U))

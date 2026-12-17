@@ -5,5 +5,6 @@
 #include <CL/cl_ext.h>
 #include <CL/cl_gl.h>
 #include <CL/cl_icd.h>
+#include "metalcl/direct3d.h"
 #pragma pop_macro("_WIN32")
 /* The runtime exports these too; cl_ext.h declares them for CL_EXTENSION users. */

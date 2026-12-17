@@ -479,7 +479,7 @@ static int open_handle( unsigned int type, unsigned long long value )
 NTSTATUS mcl_unix_init( void *args )
 {
     const struct init_params *params = args;
-    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL, print, build_options, gl_share_group, NULL };
+    struct mcl_client client = { sizeof(client), (const void *)(uintptr_t)params->dispatch, params->pointer_size, NULL, NULL, print, build_options, gl_share_group, NULL, 1 };
 
     if (params->pointer_size != sizeof(void *))
     {

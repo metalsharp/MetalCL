@@ -54,6 +54,10 @@ cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im) {
       if (im.fd < 0) return CL_INVALID_VALUE;
       continue;
     }
+    if (importDirect3D(name, *p, im.d3d)) {
+      im.list.pop_back(), p++; // not the program's
+      continue;
+    }
     switch (name) {
     case CL_MEM_DEVICE_HANDLE_LIST_KHR:
       if (devices) return CL_INVALID_PROPERTY;
@@ -69,6 +73,7 @@ cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im) {
     default: return CL_INVALID_PROPERTY;
     }
   }
+  if (im.d3d.version) im.list.clear();
   return devices && !im.any ? CL_INVALID_PROPERTY : CL_SUCCESS;
 }
 

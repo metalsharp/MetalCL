@@ -308,6 +308,7 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   m->context = Ref<_cl_context>(c);
   m->type = d->image_type, m->flags = flags, m->format = *f, m->desc = *d, m->pixel = fmt->size;
   m->properties = std::move(im.list);
+  if (im.d3d.version) m->d3d = std::make_unique<Direct3DObject>(im.d3d);
   m->row_pitch = hr, m->slice_pitch = hs;
   m->size = hs * layers;
   for (cl_uint l = 1; l < levels; l++) { // the smaller levels
@@ -448,6 +449,7 @@ API cl_int CL_API_CALL clGetImageInfo(cl_mem m, cl_image_info p, size_t size, vo
   case CL_IMAGE_BUFFER: return i.put<cl_mem>(m->parent && m->parent->type == CL_MEM_OBJECT_BUFFER ? m->parent.get() : nullptr);
   case CL_IMAGE_NUM_MIP_LEVELS: return i.put<cl_uint>(m->desc.num_mip_levels);
   case CL_IMAGE_NUM_SAMPLES: return i.put<cl_uint>(0);
+  case CL_IMAGE_D3D10_SUBRESOURCE_KHR: case CL_IMAGE_D3D11_SUBRESOURCE_KHR: return direct3DInfo(m, p, i);
   }
   return CL_INVALID_VALUE;
 }
@@ -458,6 +460,7 @@ static cl_int checkImage(cl_command_queue q, cl_mem m, cl_uint n, const cl_event
   if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
+  if (cl_int e = checkHeld(m)) return e;
   return checkWaitList(q->context.get(), n, l);
 }
 

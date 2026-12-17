@@ -35,6 +35,9 @@ struct mcl_client {
      * or CL_SEMAPHORE_HANDLE_OPAQUE_WIN32 types, handle a HANDLE, a D3DKMT handle or the
      * address of a name. Without this function there are no such extensions. */
     int (*open_handle)( unsigned int type, unsigned long long handle );
+    /* Not 0 if the caller has Direct3D's side of cl_khr_d3d10_sharing and cl_khr_d3d11_sharing
+     * (metalcl/direct3d.h). */
+    int direct3d;
 };
 
 /* Before any other call. Returns 0, or -1 if the library does not know the struct's size. */

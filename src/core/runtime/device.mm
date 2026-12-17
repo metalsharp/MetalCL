@@ -27,6 +27,7 @@ static std::string externalExtensions() {
   std::string kind = g_native ? "opaque_fd" : "win32", s;
   if (offersExternalMemory()) s += " cl_khr_external_memory cl_khr_external_memory_" + kind;
   if (offersExternal()) s += " cl_khr_external_semaphore cl_khr_external_semaphore_" + kind;
+  if (g_client.direct3d) s += " cl_khr_d3d10_sharing cl_khr_d3d11_sharing";
   return s;
 }
 

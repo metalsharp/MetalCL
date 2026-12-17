@@ -120,6 +120,7 @@ static cl_mem makeBuffer(cl_context c, const cl_mem_properties *props, cl_mem_fl
   m->context = Ref<_cl_context>(c);
   m->flags = flags, m->size = size;
   m->properties = std::move(im.list);
+  if (im.d3d.version) m->d3d = std::make_unique<Direct3DObject>(im.d3d);
   @autoreleasepool {
     reclaim(c);
     if (im.any) {
@@ -199,6 +200,7 @@ API cl_int CL_API_CALL clGetMemObjectInfo(cl_mem m, cl_mem_info p, size_t size, 
   case CL_MEM_OFFSET: return i.put(m->origin);
   case CL_MEM_USES_SVM_POINTER: return i.put<cl_bool>(m->svm != nullptr);
   case CL_MEM_PROPERTIES: return i.list(m->properties);
+  case CL_MEM_D3D10_RESOURCE_KHR: case CL_MEM_D3D11_RESOURCE_KHR: return direct3DInfo(m, p, i);
   }
   return CL_INVALID_VALUE;
 }
@@ -209,6 +211,7 @@ static cl_int checkBuffer(cl_command_queue q, cl_mem m, cl_uint n, const cl_even
   if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m) || m->type != CL_MEM_OBJECT_BUFFER) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
+  if (cl_int e = checkHeld(m)) return e;
   return checkWaitList(q->context.get(), n, list);
 }
 static bool inside(cl_mem m, size_t off, size_t size) { return off <= m->size && size <= m->size - off; }

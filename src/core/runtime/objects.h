@@ -12,6 +12,7 @@
 #include <CL/cl.h>
 #include <CL/cl_ext.h>
 #include <CL/cl_gl.h>
+#include "../../../include/metalcl/direct3d.h"
 #include <CL/cl_icd.h>
 #import <Metal/Metal.h>
 #include "../../../include/metalcl/client.h"
@@ -193,6 +194,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   void *gl_group = nullptr;               // the OpenGL objects it shares, or null: gl_sharing.mm
   std::map<void *, int> gl_resident;      // their storage, by its memory objects; under gl_lock
   std::mutex gl_lock;
+  int direct3d = 0;                       // the version it shares objects with, 10 or 11, or 0: direct3d.mm
   id<MTLBuffer> device_events;
   cl_event enqueuer = nullptr; // the kernel that may be enqueuing now, not a reference; under g_lock
 
@@ -244,6 +246,16 @@ struct External {
 };
 } // namespace mcl
 
+namespace mcl {
+// A Direct3D resource, whose contents the host moves to and from the object's memory: direct3d.mm.
+struct Direct3DObject {
+  int version = 0; // 10 or 11
+  size_t resource = 0; // its address in the program
+  cl_uint subresource = 0;
+  bool held = false; // acquired
+};
+} // namespace mcl
+
 struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   static constexpr auto kMagic = mcl::Magic::Mem;
   mcl::Ref<_cl_context> context;
@@ -276,6 +288,7 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
 
   std::unique_ptr<mcl::GlObject> gl; // made from an OpenGL object
   std::unique_ptr<mcl::External> external; // made from an external memory handle
+  std::unique_ptr<mcl::Direct3DObject> d3d; // made from a Direct3D resource
 
   std::atomic<int> arg_refs{0}; // the references that kernel arguments hold
   std::atomic<bool> announced{false};
@@ -527,6 +540,7 @@ void unshareGl(cl_context c);
 struct Import { // from the properties of clCreateBufferWithProperties and clCreateImageWithProperties
   bool any = false;
   mutable int fd = -1;
+  Direct3DObject d3d; // if it has a version
   std::vector<cl_mem_properties> list;
   Import() = default;
   Import(const Import &) = delete;
@@ -537,6 +551,12 @@ id<MTLBuffer> mapImport(cl_context c, const Import &im, size_t size, cl_int *err
 bool offersExternal(), offersExternalMemory(); // file descriptors, or a Windows program's handles
 const std::vector<cl_external_memory_handle_type_khr> &memoryHandleTypes();
 const std::vector<cl_external_semaphore_handle_type_khr> &semaphoreHandleTypes(bool exports);
+
+// direct3d.mm
+cl_int checkHeld(cl_mem m); // an error if the memory is a Direct3D resource's that is not acquired
+bool importDirect3D(cl_mem_properties name, cl_mem_properties value, Direct3DObject &o); // false if it is not for one
+cl_int shareDirect3D(cl_context c, cl_context_properties name, cl_context_properties device);
+cl_int direct3DInfo(cl_mem m, cl_uint name, Info &i);
 
 // image.mm: between an image and the shared memory it was made from
 void exchangeImage(Queue &q, cl_mem m, bool acquire);
