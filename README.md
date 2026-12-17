@@ -42,6 +42,7 @@ MetalCL replaces Apple's OpenCL framework, which stopped at OpenCL 1.2, with **O
 | Shared virtual memory | Coarse- and fine-grained buffers, in 64-bit programs |
 | Double precision | `cl_khr_fp64`, computed in software, so slower than `float` |
 | 64-bit atomics | `cl_khr_int64_base_atomics` and `cl_khr_int64_extended_atomics`, done under locks, so slower than 32-bit ones |
+| OpenGL sharing | `cl_khr_gl_sharing` with [WineMetalGL](https://github.com/metalsharp/WineMetalGL), when the program uses a version of it that can share: buffers, textures and renderbuffers, without copies |
 
 The compiler is stock Clang and LLVM: OpenCL C goes to LLVM IR, which MetalCL lowers to Apple's AIR and links into a Metal library, in a separate `libMetalCLCompiler.dylib`. The runtime, `libMetalCL.dylib`, carries out OpenCL on Metal directly and does not use Apple's OpenCL. Under Wine, `metalcl.dll` and `metalcl.so` pass each call to the same library, with an `opencl.dll` in the prefix that forwards to it. Wine itself is not patched ([Build it yourself](docs/building.md)).
 

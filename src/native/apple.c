@@ -85,16 +85,7 @@ API cl_command_queue clCreateCommandQueueWithPropertiesAPPLE(cl_context c, cl_de
   return clCreateCommandQueue(c, d, p, err);
 }
 
-/* Not supported. */
-API cl_mem clCreateFromGLBuffer(cl_context c, cl_mem_flags f, cl_uint o, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
-API cl_mem clCreateFromGLTexture(cl_context c, cl_mem_flags f, cl_uint t, cl_int l, cl_uint o, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
-API cl_mem clCreateFromGLTexture2D(cl_context c, cl_mem_flags f, cl_uint t, cl_int l, cl_uint o, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
-API cl_mem clCreateFromGLTexture3D(cl_context c, cl_mem_flags f, cl_uint t, cl_int l, cl_uint o, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
-API cl_mem clCreateFromGLRenderbuffer(cl_context c, cl_mem_flags f, cl_uint o, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
-API cl_int clGetGLObjectInfo(cl_mem m, cl_uint *type, cl_uint *name) { return CL_INVALID_OPERATION; }
-API cl_int clGetGLTextureInfo(cl_mem m, cl_uint p, size_t n, void *v, size_t *r) { return CL_INVALID_OPERATION; }
-API cl_int clEnqueueAcquireGLObjects(cl_command_queue q, cl_uint n, const cl_mem *m, cl_uint w, const cl_event *l, cl_event *e) { return CL_INVALID_OPERATION; }
-API cl_int clEnqueueReleaseGLObjects(cl_command_queue q, cl_uint n, const cl_mem *m, cl_uint w, const cl_event *l, cl_event *e) { return CL_INVALID_OPERATION; }
+/* Not supported. (Sharing with OpenGL is, but not with Apple's: MetalCL's functions answer.) */
 API cl_int clGetGLContextInfoAPPLE(cl_context c, void *gl, cl_uint p, size_t n, void *v, size_t *r) { return CL_INVALID_OPERATION; }
 API cl_event clCreateEventFromGLsyncKHR(cl_context c, void *sync, cl_int *err) { FAIL(CL_INVALID_OPERATION); }
 API cl_mem clCreateImageFromIOSurface2DAPPLE(cl_context c, cl_mem_flags f, const cl_image_format *i, size_t w, size_t h, void *s, cl_int *err) { FAIL(CL_INVALID_OPERATION); }

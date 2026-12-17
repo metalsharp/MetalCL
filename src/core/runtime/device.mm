@@ -22,6 +22,12 @@ const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr
 
 cl_int spirvInfo(cl_device_info q, Info &i);
 
+// OpenGL sharing is there when the program uses WineMetalGL.
+static const char *deviceExtensions() {
+  static const std::string all = std::string(kDeviceExtensions) + " cl_khr_gl_sharing";
+  return offersGlSharing() ? all.c_str() : kDeviceExtensions;
+}
+
 static std::vector<cl_name_version> extensionList(const char *s) {
   std::vector<cl_name_version> v;
   std::string all(s);
@@ -248,8 +254,8 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
     // The format is fixed. Year 0 stands for "none", as in Mesa: no official submission exists.
   case CL_DEVICE_LATEST_CONFORMANCE_VERSION_PASSED: return i.put("v0000-01-01-00");
   case CL_DEVICE_OPENCL_C_NUMERIC_VERSION_KHR: return i.put<cl_version>(CL_MAKE_VERSION(1, 2, 0));
-  case CL_DEVICE_EXTENSIONS: return i.put(kDeviceExtensions);
-  case CL_DEVICE_EXTENSIONS_WITH_VERSION: return i.list(extensionList(kDeviceExtensions));
+  case CL_DEVICE_EXTENSIONS: return i.put(deviceExtensions());
+  case CL_DEVICE_EXTENSIONS_WITH_VERSION: return i.list(extensionList(deviceExtensions()));
   case CL_DEVICE_IL_VERSION: return i.put("SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 SPIR-V_1.4 SPIR-V_1.5 SPIR-V_1.6");
   case CL_DEVICE_ILS_WITH_VERSION:
     return versions({{CL_MAKE_VERSION(1, 0, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 1, 0), "SPIR-V"}, {CL_MAKE_VERSION(1, 2, 0), "SPIR-V"},
