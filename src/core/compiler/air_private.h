@@ -11,6 +11,7 @@ namespace mcl {
 enum { kPrivate = 0, kDevice = 1, kConstant = 2, kThreadgroup = 3, kGeneric = 4 };
 
 // LLVM atomics to air.atomic.*, and LLVM intrinsics to air.* functions or plain code.
+bool lowerWideAtomics(llvm::Module &, std::string &why);
 bool lowerAtomics(llvm::Module &, std::string &why);
 void defineConversions(llvm::Module &m); // before optimizing
 bool lowerIntrinsics(llvm::Module &, bool fast_math, std::string &why);

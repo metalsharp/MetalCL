@@ -8,7 +8,7 @@ MetalCL implements every feature that OpenCL 3.1 requires. Everything here is op
 | Any shared virtual memory in 32-bit programs | `CL_DEVICE_SVM_CAPABILITIES` is 0 | The GPU's pointers have 64 bits |
 | Multi-sampled images | No `cl_khr_gl_msaa_sharing` | |
 | Sharing with OpenGL, Direct3D, Vulkan or IOSurface | No extension for it | Programs that offer a choice should be set to copy through memory |
-| 64-bit atomics | No `cl_khr_int64_base_atomics` | Apple's GPUs have only minimum and maximum |
+| Atomic arithmetic on `double` and `half` | `CL_DEVICE_DOUBLE_FP_ATOMIC_CAPABILITIES_EXT` and `CL_DEVICE_HALF_FP_ATOMIC_CAPABILITIES_EXT` are 0 | `atomic_double` can be loaded, stored, exchanged and compared, so a program can add with a loop |
 | Independent forward progress of sub-groups | `CL_DEVICE_SUB_GROUP_INDEPENDENT_FORWARD_PROGRESS` is false, no `cl_khr_subgroups` | Apple's GPUs do not promise it. The sub-group functions themselves work. |
 | Changing a command buffer once it is finalized, and command buffers for several queues | No `cl_khr_command_buffer_mutable_dispatch` or `cl_khr_command_buffer_multi_device` | Command buffers themselves work |
 | Semaphores and external memory | No `cl_khr_semaphore`, `cl_khr_external_memory` | |
@@ -21,4 +21,5 @@ MetalCL implements every feature that OpenCL 3.1 requires. Everything here is op
 - Generic pointers whose address space the compiler cannot work out are checked when they are used, which is slower than a named address space.
 - `printf` keeps up to 1 MB of output for each kernel that is enqueued. The rest is lost.
 - `double` is computed in software, since Apple's GPUs have no double precision. Arithmetic, `fma`, `sqrt` and conversions are correctly rounded, with subnormals, and the other math functions are within OpenCL's limits. Arithmetic on `double` is about 6 to 12 times slower than on `float`, measured on an M6. Loading, storing and moving doubles costs no more than for `long`.
+- 64-bit atomics are done under locks that MetalCL keeps, since Apple's GPUs have none but a minimum and maximum. They are atomic among themselves, and slower than 32-bit ones: on an M6, about a third of the speed when spread over a million counters, and about 80 times slower when every work-item uses the same one. A 32-bit atomic on half of a 64-bit value is not atomic with a 64-bit one on all of it.
 - Division and square root of `float` are not correctly rounded (`CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT` is not set). They are within the limits of OpenCL.

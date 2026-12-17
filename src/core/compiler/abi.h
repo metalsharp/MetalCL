@@ -20,6 +20,11 @@ struct Root {
 };
 static_assert(sizeof(Root) == 120 && offsetof(Root, printf_buffer) == 88);
 
+// Where `samplers` points: the table of samplers, then the locks of 64-bit atomics, one 32-bit
+// word each (air_ops.cc). One table for the device, since what a lock guards can be used by
+// several kernels, queues and contexts at a time. All zero when no kernel is running.
+constexpr uint32_t kLocksAt = 128, kLocks = 4096; // bytes, count: a power of two
+
 // Each argument is at its natural alignment after the header. Global and constant pointers
 // and images are 64-bit GPU addresses, a sampler its 32 CLK_* bits, and a __local pointer
 // the 32-bit offset of its block in [[threadgroup(0)]].

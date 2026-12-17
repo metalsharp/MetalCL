@@ -218,6 +218,219 @@ struct Atomics {
 
 bool lowerAtomics(Module &m, std::string &why) { return Atomics{m, why}.run(); }
 
+// 64-bit atomics, which Apple's GPUs do not have (but for a minimum and maximum without a
+// result): the operation is done on two 32-bit halves, under a lock that the address picks
+// from a table. The halves are read and written as 32-bit atomics, which other threads see.
+//
+// The lanes of a SIMD group run in step, so none may wait for a lock that another has. They go
+// round a loop together. In each round the first lane still waiting tries for its lock, once,
+// and if it gets it, the operations of all lanes with the same address are done one after
+// the other in registers, with one load and one store. If not, they pause, longer each time:
+// many groups after one lock would keep its owner from releasing it. simd_any, which no
+// optimizer may move or copy, keeps the lanes together.
+static void underLock(Module &m, Instruction *i) {
+  LLVMContext &c = m.getContext();
+  Type *i16 = Type::getInt16Ty(c), *i32 = Type::getInt32Ty(c), *i64 = Type::getInt64Ty(c), *i1 = Type::getInt1Ty(c);
+  Type *pair = FixedVectorType::get(i32, 2);
+  auto *rmw = dyn_cast<AtomicRMWInst>(i);
+  auto *cx = dyn_cast<AtomicCmpXchgInst>(i);
+  auto *ld = dyn_cast<LoadInst>(i);
+  auto *st = dyn_cast<StoreInst>(i);
+  Value *p;
+  AtomicOrdering order;
+  SyncScope::ID id;
+  if (rmw) p = rmw->getPointerOperand(), order = rmw->getOrdering(), id = rmw->getSyncScopeID();
+  else if (cx) p = cx->getPointerOperand(), order = cx->getMergedOrdering(), id = cx->getSyncScopeID();
+  else if (ld) p = ld->getPointerOperand(), order = ld->getOrdering(), id = ld->getSyncScopeID();
+  else p = st->getPointerOperand(), order = st->getOrdering(), id = st->getSyncScopeID();
+  const bool shared = p->getType()->getPointerAddressSpace() == kDevice;
+  const SyncScope::ID all = shared ? SyncScope::ID(SyncScope::System) : c.getOrInsertSyncScopeID("workgroup");
+  const auto seq = AtomicOrdering::SequentiallyConsistent, relaxed = AtomicOrdering::Monotonic;
+
+  BasicBlock *before = i->getParent(), *after = before->splitBasicBlock(i->getIterator());
+  Function *f = before->getParent();
+  auto block = [&] { return BasicBlock::Create(c, "", f, after); };
+  BasicBlock *loop = block(), *waiting = block(), *same = block(), *attempt = block(), *take = block(), *take_end = block(), *tried = block(),
+             *have = block(), *turn = nullptr, *finish = block(), *release = block(), *unlucky = block(), *pause = block(), *latch = block();
+  before->getTerminator()->eraseFromParent();
+
+  // Functions on the active lanes of the SIMD group.
+  auto simd = [&](IRBuilder<> &b, const char *name, Type *ret, ArrayRef<Value *> args) {
+    SmallVector<Type *, 2> types;
+    for (Value *a : args) types.push_back(a->getType());
+    FunctionCallee callee = airFunction(m, name, ret, types, false);
+    cast<Function>(callee.getCallee())->addFnAttr(Attribute::Convergent);
+    CallInst *r = b.CreateCall(callee, args);
+    r->addFnAttr(Attribute::Convergent);
+    return r;
+  };
+  auto first = [&](IRBuilder<> &b, Value *v) { // the first lane's
+    return b.CreateBitCast(simd(b, "air.simd_broadcast_first.u.v2i32", pair, {b.CreateBitCast(v, pair)}), i64);
+  };
+  auto elected = [&](IRBuilder<> &b) { return simd(b, "air.simd_is_first", i1, {}); };
+
+  IRBuilder<> entry(&f->getEntryBlock(), f->getEntryBlock().getFirstInsertionPt()); // it can be empty now
+  Value *spin = entry.CreateAlloca(i32);
+
+  IRBuilder<> b(before);
+  if (isReleaseOrStronger(order)) b.CreateFence(seq, id);
+  Value *root = b.CreateCall(m.getOrInsertFunction("__mcl_root", FunctionType::get(PointerType::get(c, kConstant), false)));
+  Value *lane = b.CreateCall(m.getOrInsertFunction("__mcl_simd_lane", FunctionType::get(i32, false)));
+  Value *table = b.CreateLoad(PointerType::get(c, kDevice), b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), root, offsetof(Root, samplers)));
+  Value *address = b.CreateZExtOrTrunc(b.CreatePtrToInt(p, b.getIntPtrTy(m.getDataLayout(), p->getType()->getPointerAddressSpace())), i64);
+  Value *a = b.CreateLShr(address, 3), *h;
+  if (shared) {
+    h = b.CreateTrunc(b.CreateXor(a, b.CreateLShr(a, 12)), i32);
+  } else { // the same address in every work-group, but not the same memory
+    Value *g = b.CreateCall(m.getOrInsertFunction("__mcl_group_pos", FunctionType::get(FixedVectorType::get(i32, 3), false)));
+    h = b.CreateTrunc(a, i32);
+    const uint32_t step[3] = {0x9e3779b1u, 0x85ebca77u, 0xc2b2ae3du};
+    for (unsigned k = 0; k < 3; k++) h = b.CreateXor(h, b.CreateLShr(b.CreateMul(b.CreateExtractElement(g, k), b.getInt32(step[k])), 16));
+  }
+  Value *at = b.CreateAdd(b.CreateShl(b.CreateAnd(h, kLocks - 1), 2), b.getInt32(kLocksAt));
+  Value *lock = b.CreateGEP(b.getInt8Ty(), table, b.CreateZExt(at, i64));
+  Value *high = b.CreateConstInBoundsGEP1_64(i32, p, 1);
+  b.CreateBr(loop);
+
+  b.SetInsertPoint(loop);
+  PHINode *done = b.CreatePHI(i1, 2), *result = b.CreatePHI(i64, 2), *wait = b.CreatePHI(i32, 2);
+  done->addIncoming(b.getFalse(), before), result->addIncoming(b.getInt64(0), before), wait->addIncoming(b.getInt32(8), before);
+  b.CreateCondBr(done, latch, waiting);
+
+  b.SetInsertPoint(waiting);
+  b.CreateCondBr(b.CreateICmpEQ(first(b, address), address), same, latch);
+
+  b.SetInsertPoint(same); // the lanes with the first one's address
+  Value *leads = elected(b);
+  b.CreateCondBr(leads, attempt, tried);
+
+  b.SetInsertPoint(attempt); // reading does not take the lock's memory from its owner
+  LoadInst *held = b.CreateAlignedLoad(i32, lock, Align(4));
+  held->setAtomic(relaxed);
+  b.CreateCondBr(b.CreateICmpEQ(held, b.getInt32(0)), take, tried);
+
+  b.SetInsertPoint(take);
+  Value *was = b.CreateAtomicRMW(AtomicRMWInst::Xchg, lock, b.getInt32(1), Align(4), relaxed);
+  b.CreateCondBr(b.CreateICmpEQ(was, b.getInt32(0)), take_end, tried);
+
+  b.SetInsertPoint(take_end);
+  b.CreateFence(seq, all);
+  Value *loaded = b.getInt64(0);
+  if (!st) {
+    auto half = [&](Value *q) {
+      LoadInst *l = b.CreateAlignedLoad(i32, q, Align(4));
+      l->setAtomic(relaxed, all);
+      return b.CreateZExt(l, i64);
+    };
+    Value *lo = half(p);
+    loaded = b.CreateOr(lo, b.CreateShl(half(high), 32));
+  }
+  b.CreateBr(tried);
+
+  b.SetInsertPoint(tried);
+  PHINode *got = b.CreatePHI(i32, 4), *memory = b.CreatePHI(i64, 4);
+  for (BasicBlock *from : {same, attempt, take}) got->addIncoming(b.getInt32(0), from), memory->addIncoming(b.getInt64(0), from);
+  got->addIncoming(b.getInt32(1), take_end), memory->addIncoming(loaded, take_end);
+  Value *ours = simd(b, "air.simd_broadcast_first.u.i32", i32, {got});
+  b.CreateCondBr(b.CreateICmpNE(ours, b.getInt32(0)), have, unlucky);
+
+  // Each lane in turn: its result is what the one before it left.
+  b.SetInsertPoint(have);
+  Value *old = b.getInt64(0), *last = nullptr;
+  if (ld) {
+    old = first(b, memory);
+    b.CreateBr(finish);
+  } else if (st) { // as if the first lane's came last
+    last = b.CreateBitCast(st->getValueOperand(), i64);
+    b.CreateBr(finish);
+  } else {
+    Value *start = first(b, memory), *lanes = simd(b, "air.simd_active_threads_mask.i64", i64, {});
+    turn = BasicBlock::Create(c, "", f, finish);
+    b.CreateBr(turn);
+    b.SetInsertPoint(turn);
+    PHINode *value = b.CreatePHI(i64, 2), *left = b.CreatePHI(i64, 2), *mine = b.CreatePHI(i64, 2);
+    Value *next;
+    if (cx) {
+      next = b.CreateSelect(b.CreateICmpEQ(value, cx->getCompareOperand()), cx->getNewValOperand(), value);
+    } else {
+      Value *v = rmw->getValOperand();
+      next = v->getType()->isDoubleTy() ? b.CreateBitCast(v, i64) : buildAtomicRMWValue(rmw->getOperation(), b, value, v);
+    }
+    Value *who = b.CreateTrunc(b.CreateBinaryIntrinsic(Intrinsic::cttz, left, b.getTrue()), i32);
+    old = b.CreateSelect(b.CreateICmpEQ(who, lane), value, mine);
+    last = b.CreateBitCast(simd(b, "air.simd_broadcast.u.v2i32", pair, {b.CreateBitCast(next, pair), b.CreateTrunc(who, i16)}), i64);
+    Value *rest = b.CreateAnd(left, b.CreateSub(left, b.getInt64(1)));
+    value->addIncoming(start, have), value->addIncoming(last, turn);
+    left->addIncoming(lanes, have), left->addIncoming(rest, turn);
+    mine->addIncoming(b.getInt64(0), have), mine->addIncoming(old, turn);
+    b.CreateCondBr(b.CreateICmpEQ(rest, b.getInt64(0)), finish, turn);
+  }
+
+  b.SetInsertPoint(finish);
+  b.CreateCondBr(leads, release, latch);
+
+  b.SetInsertPoint(release);
+  if (last) {
+    auto half = [&](Value *v, Value *q) { b.CreateAlignedStore(b.CreateTrunc(v, i32), q, Align(4))->setAtomic(relaxed, all); };
+    half(last, p), half(b.CreateLShr(last, 32), high);
+  }
+  b.CreateFence(seq, all);
+  b.CreateAlignedStore(b.getInt32(0), lock, Align(4))->setAtomic(relaxed);
+  b.CreateBr(latch);
+
+  b.SetInsertPoint(unlucky); // the counter is in memory, so that the loop takes time
+  b.CreateStore(b.getInt32(0), spin, true);
+  b.CreateBr(pause);
+  b.SetInsertPoint(pause);
+  Value *more = b.CreateAdd(b.CreateLoad(i32, spin, true), b.getInt32(1));
+  b.CreateStore(more, spin, true);
+  BasicBlock *paused = BasicBlock::Create(c, "", f, latch);
+  b.CreateCondBr(b.CreateICmpULT(more, wait), pause, paused);
+  b.SetInsertPoint(paused);
+  Value *longer = b.CreateBinaryIntrinsic(Intrinsic::umin, b.CreateShl(wait, 1), b.getInt32(128));
+  b.CreateBr(latch);
+
+  b.SetInsertPoint(latch);
+  PHINode *now = b.CreatePHI(i1, 5), *seen = b.CreatePHI(i64, 5), *next_wait = b.CreatePHI(i32, 5);
+  auto from = [&](BasicBlock *bb, Value *d, Value *r, Value *w) { now->addIncoming(d, bb), seen->addIncoming(r, bb), next_wait->addIncoming(w, bb); };
+  from(loop, b.getTrue(), result, wait);
+  from(waiting, b.getFalse(), result, wait);
+  from(finish, b.getTrue(), old, wait);
+  from(release, b.getTrue(), old, wait);
+  from(paused, b.getFalse(), result, longer);
+  done->addIncoming(now, latch), result->addIncoming(seen, latch), wait->addIncoming(next_wait, latch);
+  b.CreateCondBr(simd(b, "air.simd_any", i1, {b.CreateNot(now)}), loop, after);
+
+  b.SetInsertPoint(i);
+  if (isAcquireOrStronger(order)) b.CreateFence(seq, id);
+  if (cx) {
+    Value *equal = b.CreateICmpEQ(seen, cx->getCompareOperand());
+    i->replaceAllUsesWith(b.CreateInsertValue(b.CreateInsertValue(PoisonValue::get(cx->getType()), seen, 0), equal, 1));
+  } else if (!st) {
+    i->replaceAllUsesWith(b.CreateBitCast(seen, i->getType()));
+  }
+  i->eraseFromParent();
+}
+
+bool lowerWideAtomics(Module &m, std::string &why) {
+  SmallVector<Instruction *, 16> wide;
+  for (Function &f : m)
+    for (Instruction &i : instructions(f)) {
+      Type *t = nullptr;
+      const Value *p = nullptr;
+      if (auto *r = dyn_cast<AtomicRMWInst>(&i)) t = r->getType(), p = r->getPointerOperand();
+      else if (auto *x = dyn_cast<AtomicCmpXchgInst>(&i)) t = x->getNewValOperand()->getType(), p = x->getPointerOperand();
+      else if (i.isAtomic() && (isa<LoadInst>(i) || isa<StoreInst>(i))) t = getLoadStoreType(&i), p = getLoadStorePointerOperand(&i);
+      if (!t || !(t->isIntegerTy(64) || t->isDoubleTy())) continue;
+      if (unsigned as = p->getType()->getPointerAddressSpace(); as != kDevice && as != kThreadgroup) continue; // lowerAtomics
+      if (auto *r = dyn_cast<AtomicRMWInst>(&i); r && t->isDoubleTy() && r->getOperation() != AtomicRMWInst::Xchg)
+        return why = "atomic arithmetic on double is not supported", false;
+      wide.push_back(&i);
+    }
+  for (Instruction *i : wide) underLock(m, i);
+  return true;
+}
+
 // --- Intrinsics ------------------------------------------------------------------------
 
 namespace {

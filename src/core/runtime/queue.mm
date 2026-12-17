@@ -246,6 +246,8 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
     cl_int status = CL_COMPLETE;
     if (f->cb.status == MTLCommandBufferStatusError) {
       logf("command buffer failed: %s", f->cb.error.description.UTF8String);
+      // A kernel that was stopped may have held locks, which the next would wait for.
+      memset((uint8_t *)q->device->samplers.contents + kLocksAt, 0, kLocks * sizeof(uint32_t));
       status = f->cb.error.code == MTLCommandBufferErrorOutOfMemory ? CL_MEM_OBJECT_ALLOCATION_FAILURE : CL_OUT_OF_RESOURCES;
       if (q->context->notify) {
         std::string msg = f->cb.error.localizedDescription.UTF8String ?: "command buffer failed";
