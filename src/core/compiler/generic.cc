@@ -189,6 +189,13 @@ struct Generic {
     return any_of(t->subtypes(), [&](Type *s) { return usesGeneric(s); });
   }
 
+  // Whether a value is a generic pointer or a constant computed from one, at any depth.
+  bool mentionsGeneric(Value *v) {
+    if (usesGeneric(v->getType())) return true;
+    auto *ce = dyn_cast<ConstantExpr>(v);
+    return ce && any_of(ce->operands(), [&](Use &u) { return mentionsGeneric(u); });
+  }
+
   // The same type with global pointers in place of generic ones.
   Type *map(Type *t) {
     if (!usesGeneric(t)) return t;
@@ -380,7 +387,7 @@ struct Generic {
     for (Function &f : M) {
       if (f.isDeclaration()) continue;
       for (Instruction &i : instructions(f))
-        if (usesGeneric(i.getType()) || any_of(i.operands(), [&](Use &u) { return usesGeneric(u->getType()); })) any = true;
+        if (usesGeneric(i.getType()) || any_of(i.operands(), [&](Use &u) { return mentionsGeneric(u); })) any = true;
     }
     if (!any) return true;
     for (Function &f : M) {
@@ -392,7 +399,7 @@ struct Generic {
         more = false;
         for (Instruction &i : instructions(f))
           for (Use &u : i.operands())
-            if (auto *ce = dyn_cast<ConstantExpr>(u.get()); ce && (usesGeneric(ce->getType()) || any_of(ce->operands(), [&](Use &o) { return usesGeneric(o->getType()); }))) {
+            if (auto *ce = dyn_cast<ConstantExpr>(u.get()); ce && mentionsGeneric(ce)) {
               Instruction *n = ce->getAsInstruction();
               n->insertBefore(isa<PHINode>(i) ? cast<PHINode>(i).getIncomingBlock(u)->getTerminator()->getIterator() : i.getIterator());
               u.set(n);
