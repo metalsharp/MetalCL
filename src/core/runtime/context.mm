@@ -99,6 +99,8 @@ static cl_context makeContext(const cl_context_properties *props, std::vector<cl
   std::set<cl_context_properties> seen;
   cl_context_properties gl = 0;
   bool sharing = false;
+  const cl_context_properties *d3d = nullptr;
+  int apis = 0;
   for (auto *p = props; p; p += 2) {
     list.push_back(*p);
     if (!*p) break;
@@ -110,19 +112,26 @@ static cl_context makeContext(const cl_context_properties *props, std::vector<cl
       if (p[1] != CL_TRUE && p[1] != CL_FALSE) return fail(CL_INVALID_PROPERTY);
     } else if (*p == CL_GL_CONTEXT_KHR) {
       gl = p[1];
+      apis += gl != 0;
     } else if (*p == CL_WGL_HDC_KHR) {
       sharing = p[1];
+    } else if (g_client.direct3d && (*p == CL_CONTEXT_D3D10_DEVICE_KHR || *p == CL_CONTEXT_D3D11_DEVICE_KHR)) {
+      d3d = p;
+      apis++;
     } else {
       return fail(CL_INVALID_PROPERTY);
     }
   }
   if (sharing && !gl) return fail(CL_INVALID_GL_SHAREGROUP_REFERENCE_KHR);
+  if (apis > 1) return fail(CL_INVALID_OPERATION);
   auto *c = new _cl_context;
   c->devices = std::move(devices);
   c->properties = std::move(list);
   c->notify = notify, c->notify_data = data;
   if (gl)
     if (cl_int e = shareGl(c, gl)) return delete c, fail(e);
+  if (d3d)
+    if (cl_int e = shareDirect3D(c, *d3d, d3d[1])) return delete c, fail(e);
   @autoreleasepool {
     c->track(c->devices[0]->samplers);
   }
@@ -158,6 +167,9 @@ API cl_int CL_API_CALL clGetContextInfo(cl_context c, cl_context_info p, size_t 
   case CL_CONTEXT_NUM_DEVICES: return i.put<cl_uint>(c->devices.size());
   case CL_CONTEXT_DEVICES: return i.list(c->devices);
   case CL_CONTEXT_PROPERTIES: return i.list(c->properties);
+  case CL_CONTEXT_D3D10_PREFER_SHARED_RESOURCES_KHR: case CL_CONTEXT_D3D11_PREFER_SHARED_RESOURCES_KHR:
+    if (g_client.direct3d) return i.put<cl_bool>(CL_FALSE);
+    break;
   }
   return CL_INVALID_VALUE;
 }

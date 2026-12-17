@@ -42,6 +42,16 @@ void *CL_API_CALL clGetExtensionFunctionAddress(const char *name) {
   E(clCommandNDRangeKernelKHR);
   E(clCommandSVMMemcpyKHR);
   E(clCommandSVMMemFillKHR);
+  E(clGetDeviceCooperativeMatrixInfoKHR);
+  E(clCreateSemaphoreWithPropertiesKHR);
+  E(clEnqueueWaitSemaphoresKHR);
+  E(clEnqueueSignalSemaphoresKHR);
+  E(clGetSemaphoreInfoKHR);
+  E(clRetainSemaphoreKHR);
+  E(clReleaseSemaphoreKHR);
+  E(clGetSemaphoreHandleForTypeKHR);
+  E(clEnqueueAcquireExternalMemObjectsKHR);
+  E(clEnqueueReleaseExternalMemObjectsKHR);
   E(clGetGLContextInfoKHR);
   E(clCreateFromGLBuffer);
   E(clCreateFromGLTexture);

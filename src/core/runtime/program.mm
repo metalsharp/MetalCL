@@ -101,6 +101,7 @@ static id<MTLComputePipelineState> pipeline(Executable &x, const KernelInfo &k, 
   NSError *e = nil;
   p = [x.context->mtl() newComputePipelineStateWithDescriptor:d options:0 reflection:nil error:&e];
   if (!p) err = e.localizedDescription.UTF8String ?: "pipeline creation failed";
+  if (p && k.uses_matrices && p.threadExecutionWidth != 32) p = nil, err = "a kernel with cooperative matrices did not get SIMD groups of 32";
   return p;
 }
 
@@ -728,6 +729,8 @@ cl_int mcl::enqueueKernel(cl_command_queue q, cl_kernel k, cl_uint dims, const s
       const ArgValue &v = k->args[i];
       const KernelArg &a = info.args[i];
       if (!v.set || (v.mem && v.mem->gone)) return CL_INVALID_KERNEL_ARGS;
+      if (v.mem)
+        if (cl_int e = checkHeld(v.mem.ref().get())) return e;
       auto put = [&](auto x) { memcpy(&root[a.offset], &x, sizeof x); };
       switch (a.kind) {
       case ArgKind::Pod: memcpy(&root[a.offset], v.pod.data(), v.pod.size()); break;

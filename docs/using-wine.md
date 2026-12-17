@@ -38,6 +38,14 @@ The script's first lines say what it changes.
 - Set `METALCL_LOG=1` and start the program from a terminal. Errors are printed with their reason.
 - A program that brings its own `OpenCL.dll` still finds MetalCL, through the registry, if that file is the Khronos loader.
 
+## Sharing with graphics
+
+| With | Extensions | Needs |
+| --- | --- | --- |
+| Direct3D 10 and 11 | `cl_khr_d3d10_sharing`, `cl_khr_d3d11_sharing` | Nothing more: any Direct3D that works in your Wine, such as DXVK |
+| OpenGL | `cl_khr_gl_sharing` | WineMetalGL as Wine's OpenGL, in a version that can share |
+| Vulkan | `cl_khr_external_memory_win32`, `cl_khr_external_semaphore_win32` | MetalVulkan with `VK_KHR_external_memory_fd`, and Wine 12.0 or later with a Mac driver that passes the extensions on |
+
 ## Limits
 
 Kernels see none of the macros of Apple's compiler, such as `__APPLE__`: they would not match what the program was compiled with. `__METALCL__` is defined.
@@ -46,4 +54,5 @@ Kernels see none of the macros of Apple's compiler, such as `__APPLE__`: they wo
 
 ## Known problems outside MetalCL
 
+- In Wine Devel 11.23, 32-bit programs that use Wine's own Direct3D 11 crash or hang about half the time, with or without OpenCL, and Direct3D 10 finds no device.
 - In MetalSharp's arm64 Wine (seen in MetalSharp 1.14.0), a 32-bit program occasionally does not end after its last window closes or `main` returns. It happens without OpenCL too: FEX's 32-bit layer waits for a lock that a thread held when Windows ended it. Programs with 64 bits and x86_64 Wine are not affected.

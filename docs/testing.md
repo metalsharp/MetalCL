@@ -10,7 +10,7 @@ clang -I vendor/opencl-headers tests/gpu/smoke.c -L build/universal -lMetalCL -W
 
 ## Khronos conformance tests
 
-The CTS is the main test of MetalCL. Use the commit in [`scripts/versions.sh`](../scripts/versions.sh) with the patches in [`tests/cts/patches`](../tests/cts/patches). They fix problems in the tests on Apple silicon and with MinGW, and change nothing that is tested.
+The CTS is the main test of MetalCL. Use the commit in [`scripts/versions.sh`](../scripts/versions.sh) with the patches in [`tests/cts/patches`](../tests/cts/patches). They fix problems in the tests on Apple silicon and with MinGW, and let the Vulkan tests run on macOS. They change nothing that is tested.
 
 ```sh
 tests/cts/run.py --cts BUILD/test_conformance --lib-dir ICD_LOADER_DIR \
@@ -35,6 +35,13 @@ The [conformance workflow](../.github/workflows/conformance.yml) runs every suit
 
 Build the tests with llvm-mingw, for x86_64 or i686, against an import library from [`tests/wine/implib.sh`](../tests/wine/implib.sh). [`tests/wine/setup.sh`](../tests/wine/setup.sh) makes a prefix that uses a module from your build tree, without changing the Wine installation.
 
+### With Vulkan and Direct3D
+
+The runner leaves these out, since they need another driver. Start their programs from the build tree.
+
+- `vulkan` and `extensions/cl_khr_external_semaphore` need a build with `VULKAN_IS_SUPPORTED=ON` and MetalVulkan as the Vulkan driver.
+- `d3d10` and `d3d11` are Windows programs, built with `D3D10_IS_SUPPORTED=ON` and `D3D11_IS_SUPPORTED=ON`.
+
 ## Our own tests
 
 | Test | What it checks |
@@ -42,7 +49,10 @@ Build the tests with llvm-mingw, for x86_64 or i686, against an import library f
 | [`memory_types.c`](../tests/gpu/memory_types.c) | Private, local and constant variables that are accessed as another type, and `shuffle` |
 | [`folding.py`](../tests/gpu/folding.py) and `folding.c` | Built-in functions give the same result for constants, which the compiler evaluates, as for values it cannot see |
 | [`atomics64.c`](../tests/gpu/atomics64.c) | 64-bit atomics on one address from lanes that part ways, on doubles, and in local memory. Run it with `METALCL_CALLS=1` too. |
+| [`small_floats.c`](../tests/gpu/small_floats.c) | bfloat16 and 8-bit floating point: every conversion in every rounding mode, against a search for the nearest value |
 | [`gl_sharing.c`](../tests/gpu/gl_sharing.c) | Buffers, textures, array layers, renderbuffers and buffer textures that OpenGL and kernels use in turns. Takes the path of WineMetalGL's `libwinemetalgl.dylib`. |
+| [`vulkan_sharing.c`](../tests/gpu/vulkan_sharing.c) | 3D images, arrays and mipmap levels that Vulkan and OpenCL use in turns, and semaphores and memory between two processes. Takes the path of MetalVulkan's `libMoltenVK.dylib`. |
+| [`direct3d_sharing.c`](../tests/gpu/direct3d_sharing.c) | Buffers, subresources of texture arrays and 3D textures that Direct3D 11 and kernels use in turns, and every error the extension specifies. A Windows program. |
 | [`binary_update.c`](../tests/gpu/binary_update.c) | Programs from binaries |
 | [`predefined.c`](../tests/gpu/predefined.c) | Kernels see the platform macros the program was compiled with, so a structure declared under `__APPLE__` has one layout on both sides. Run it as a Windows program and then natively, with one cache: the two must not share a build. |
 

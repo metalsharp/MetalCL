@@ -1,5 +1,6 @@
 #ifndef METALCL_PE_H
 #define METALCL_PE_H
+#define COBJMACROS
 #include <windows.h>
 #include <winternl.h>
 #include <ctype.h>
@@ -17,6 +18,7 @@
 #include <CL/cl_gl.h>
 #include <CL/cl_icd.h>
 #include "../metalcl_wine.h"
+#include "metalcl/direct3d.h"
 #ifndef STATUS_SUCCESS
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #endif
@@ -37,6 +39,8 @@ struct mcl_extension
     void *function;
 };
 extern const struct mcl_extension mcl_extensions[];
+/* What pe.gen.c has for a function that is written by hand. */
+cl_int CL_API_CALL core_clReleaseMemObject( cl_mem memobj );
 extern const void *const mcl_dispatch[];
 
 #ifdef _WIN64

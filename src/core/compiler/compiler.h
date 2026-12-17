@@ -9,7 +9,7 @@
 
 namespace mcl {
 
-constexpr uint32_t kCompilerAbi = 1;
+constexpr uint32_t kCompilerAbi = 2;
 
 enum class ArgKind : uint32_t { Pod, Global, Constant, Local, Image, Sampler, Queue, Unsupported };
 
@@ -36,6 +36,7 @@ struct KernelInfo {
   uint32_t reqd_sub_group_size = 0;
   bool uses_printf = false, uses_globals = false, uses_local = false;
   bool uses_enqueue = false; // enqueue_kernel or enqueue_marker
+  bool uses_matrices = false; // cooperative ones, which need SIMD groups of 32
   bool block = false;        // a block's kernel, for enqueue_kernel: not the program's to show
 };
 

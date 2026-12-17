@@ -70,7 +70,8 @@ target_compile_options(downgrade PRIVATE -include ${CMAKE_SOURCE_DIR}/${LLDG}/co
 
 add_library(MetalCLCompiler SHARED
   ${CORE}/compiler/compiler.cc ${CORE}/compiler/options.cc ${CORE}/compiler/frontend.cc ${CORE}/compiler/air_lower.cc
-  ${CORE}/compiler/air_ops.cc ${CORE}/compiler/generic.cc ${CORE}/compiler/fp64.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
+  ${CORE}/compiler/air_ops.cc ${CORE}/compiler/generic.cc ${CORE}/compiler/matrix.cc ${CORE}/compiler/spirv.cc ${CORE}/compiler/fp64.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
+set_source_files_properties(${CORE}/compiler/spirv.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/vendor/spirv-headers")
 set_source_files_properties(${CORE}/compiler/metallib.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/${LLDG}/include;-I${CMAKE_SOURCE_DIR}/${LLDG}/common")
 target_compile_definitions(MetalCLCompiler PRIVATE METALCL_VERSION="${PROJECT_VERSION}")
 foreach(t downgrade MetalCLCompiler)
@@ -84,7 +85,7 @@ set_target_properties(MetalCLCompiler PROPERTIES INSTALL_NAME_DIR "@rpath")
 
 # --- Runtime ----------------------------------------------------------------------------
 set(RT ${CORE}/runtime)
-set(RUNTIME ${RT}/api.mm ${RT}/client.mm ${RT}/device.mm ${RT}/context.mm ${RT}/queue.mm ${RT}/memory.mm ${RT}/svm.mm ${RT}/enqueue.mm ${RT}/command_buffer.mm ${RT}/image.mm ${RT}/gl_sharing.mm ${RT}/program.mm ${RT}/printf.cc ${RT}/cache.cc)
+set(RUNTIME ${RT}/api.mm ${RT}/client.mm ${RT}/device.mm ${RT}/context.mm ${RT}/queue.mm ${RT}/memory.mm ${RT}/svm.mm ${RT}/enqueue.mm ${RT}/command_buffer.mm ${RT}/image.mm ${RT}/gl_sharing.mm ${RT}/external.mm ${RT}/direct3d.mm ${RT}/program.mm ${RT}/printf.cc ${RT}/cache.cc)
 add_custom_command(
   OUTPUT ${GEN}/dispatch.inc
   COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/gen/gen_dispatch.py ${CMAKE_SOURCE_DIR}/vendor/opencl-headers/CL/cl_icd.h ${RUNTIME} > ${GEN}/dispatch.inc

@@ -21,6 +21,13 @@ SKIP = {"d3d10", "d3d11", "vulkan", "gl", "gles", "spir"}
 WINE = []  # the command that runs a Windows build of the tests
 
 
+def no_vulkan(cts):
+    try:
+        return "VULKAN_IS_SUPPORTED:BOOL=OFF" in open(os.path.join(cts, "..", "CMakeCache.txt")).read()
+    except OSError:
+        return False
+
+
 def suites(cts, source):
     rows, seen = [], {}
     with open(source) as f:
@@ -32,6 +39,8 @@ def suites(cts, source):
             name = os.path.dirname(cmd[0])
             if name.split("/")[0] in SKIP or not os.path.exists(binary):
                 continue
+            if name == "extensions/cl_khr_external_semaphore" and no_vulkan(cts):
+                continue  # built without Vulkan, all of it fails
             n = seen[name] = seen.get(name, 0) + 1
             rows.append((name if n == 1 else f"{name}#{n}", binary, cmd[1:]))
     return rows
@@ -143,6 +152,9 @@ def main():
                     f" --compilation-program {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'offline_compiler.py')}")
     jobs = [(n, b, x + a.extra.split()) for n, b, x in suites(cts, source)]
     if a.suites:
+        known = {j[0] for j in jobs} | {j[0].split("#")[0] for j in jobs}
+        if unknown := [n for n in a.suites if n not in known]:
+            p.error("no such suite: " + " ".join(unknown))
         jobs = [j for j in jobs if j[0] in a.suites or j[0].split("#")[0] in a.suites]
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)

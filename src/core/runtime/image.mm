@@ -67,7 +67,7 @@ struct Box {
   size_t level = 0; // of a mipmapped image
 };
 
-static bool linear(cl_mem m) { return m->parent && m->buffer; }
+static bool linear(cl_mem m) { return m->buffer; } // an image's is what its texture is made from
 static bool mipmapped(cl_mem m) { return m->desc.num_mip_levels > 1; }
 
 // cl_khr_mipmap_image: the level of a mipmapped image follows the coordinates in the origin,
@@ -231,10 +231,44 @@ cl_mem mcl::imageFromTexture(cl_context c, cl_mem_flags flags, id<MTLTexture> t,
   return m;
 }
 
+// The layout of an image in shared memory, if its maker did not say otherwise: rows aligned for
+// a linear texture, then slices, then the smaller levels. MetalVulkan's MoltenVK has the same.
+static size_t sharedRow(id<MTLDevice> d, MTLPixelFormat f, size_t row) {
+  size_t align = f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm ? 256 : [d minimumLinearTextureAlignmentForPixelFormat:f];
+  return (row + align - 1) / align * align;
+}
+struct Level { size_t offset, row, slice; };
+static Level sharedLevel(cl_mem m, cl_uint level) {
+  auto &d = m->desc;
+  bool deep = m->type == CL_MEM_OBJECT_IMAGE3D, tall = m->type != CL_MEM_OBJECT_IMAGE1D && m->type != CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  size_t layers = deep ? d.image_depth : m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY || m->type == CL_MEM_OBJECT_IMAGE2D_ARRAY ? d.image_array_size : 1;
+  Level v{0, m->row_pitch, m->slice_pitch};
+  for (cl_uint l = 1; l <= level; l++) {
+    v.offset += v.slice * (deep ? atLevel(layers, l - 1) : layers);
+    v.row = sharedRow(m->context->mtl(), m->texture ? m->texture.pixelFormat : findFormat(m->format)->mtl, atLevel(d.image_width, l) * m->pixel);
+    v.slice = v.row * (tall ? atLevel(d.image_height, l) : 1);
+  }
+  return v;
+}
+void mcl::exchangeImage(Queue &q, cl_mem m, bool acquire) {
+  if (!m->external->copied) return;
+  auto &d = m->desc;
+  bool tall = m->type != CL_MEM_OBJECT_IMAGE1D && m->type != CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  for (cl_uint l = 0; l < std::max<cl_uint>(d.num_mip_levels, 1); l++) {
+    Level v = sharedLevel(m, l);
+    Box b{{0, 0, 0}, {atLevel(d.image_width, l), tall ? atLevel(d.image_height, l) : 1, 1}, m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY, l};
+    if (b.layered_1d) b.r[1] = d.image_array_size;
+    else if (m->type == CL_MEM_OBJECT_IMAGE2D_ARRAY) b.r[2] = d.image_array_size;
+    else if (m->type == CL_MEM_OBJECT_IMAGE3D) b.r[2] = atLevel(d.image_depth, l);
+    blitImage(q, m, b, m->external->copied, v.offset, b.layered_1d ? Pitch{v.slice, v.slice} : Pitch{v.row, v.slice}, acquire);
+  }
+}
+
 static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_flags flags, const cl_image_format *f, const cl_image_desc *d, void *host, cl_int *err) {
   auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
   if (!valid(c)) return fail(CL_INVALID_CONTEXT);
-  if (props && *props) return fail(CL_INVALID_PROPERTY);
+  Import im;
+  if (cl_int e = importOf(c, props, im)) return fail(e);
   if (!f || !validFormat(*f)) return fail(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
   cl_mem from = nullptr;
   if (cl_int e = checkDesc(c, flags, d, from)) return fail(e);
@@ -248,6 +282,8 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
     if (!(flags & hf)) flags |= from->flags & hf;
   }
   if (flags & CL_MEM_KERNEL_READ_AND_WRITE) return fail(CL_INVALID_VALUE); // only for clGetSupportedImageFormats
+  if (im.any && from) return fail(CL_INVALID_PROPERTY);
+  if (im.any && flags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR | CL_MEM_COPY_HOST_PTR)) return fail(CL_INVALID_VALUE);
   cl_int e = checkMemFlags(flags, host);
   if (e) return fail(e);
   const Format *fmt = findFormat(*f);
@@ -261,9 +297,9 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   if (d->image_type == CL_MEM_OBJECT_IMAGE1D_ARRAY || d->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY) layers = d->image_array_size;
   if (d->image_type == CL_MEM_OBJECT_IMAGE3D) layers = d->image_depth;
   size_t hr = d->image_row_pitch, hs = d->image_slice_pitch;
-  if (!host && !from && (hr || hs)) return fail(CL_INVALID_IMAGE_DESCRIPTOR);
+  if (!host && !from && !im.any && (hr || hs)) return fail(CL_INVALID_IMAGE_DESCRIPTOR);
   if (hr && (hr < row || hr % fmt->size)) return fail(CL_INVALID_IMAGE_DESCRIPTOR);
-  if (!hr) hr = row;
+  if (!hr) hr = im.any ? sharedRow(c->mtl(), fmt->mtl, row) : row;
   bool sliced = d->image_type == CL_MEM_OBJECT_IMAGE3D || d->image_type == CL_MEM_OBJECT_IMAGE1D_ARRAY || d->image_type == CL_MEM_OBJECT_IMAGE2D_ARRAY;
   if (sliced && hs && (hs < hr * h || hs % hr)) return fail(CL_INVALID_IMAGE_DESCRIPTOR);
   if (!sliced || !hs) hs = hr * h;
@@ -271,7 +307,8 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
   auto *m = new _cl_mem;
   m->context = Ref<_cl_context>(c);
   m->type = d->image_type, m->flags = flags, m->format = *f, m->desc = *d, m->pixel = fmt->size;
-  if (props) m->properties = {0};
+  m->properties = std::move(im.list);
+  if (im.d3d.version) m->d3d = std::make_unique<Direct3DObject>(im.d3d);
   m->row_pitch = hr, m->slice_pitch = hs;
   m->size = hs * layers;
   for (cl_uint l = 1; l < levels; l++) { // the smaller levels
@@ -316,6 +353,25 @@ static cl_mem makeImage(cl_context c, const cl_mem_properties *props, cl_mem_fla
       if (from->pixel != fmt->size || from->format.image_channel_data_type != f->image_channel_data_type) return bad(CL_INVALID_IMAGE_FORMAT_DESCRIPTOR);
       m->parent = Ref<_cl_mem>(from);
       m->texture = [from->texture newTextureViewWithPixelFormat:fmt->mtl];
+    } else if (im.any) {
+      size_t size = hs * layers;
+      for (cl_uint l = 1; l < levels; l++) {
+        Level v = sharedLevel(m, l);
+        size = v.offset + v.slice * (d->image_type == CL_MEM_OBJECT_IMAGE3D ? atLevel(layers, l) : layers);
+      }
+      cl_int e;
+      id<MTLBuffer> shared = mapImport(c, im, size, &e);
+      if (!shared) return bad(e == CL_INVALID_BUFFER_SIZE ? CL_INVALID_IMAGE_SIZE : e);
+      m->external = std::make_unique<External>();
+      c->track(shared);
+      bool view = !sliced && levels == 1 && f->image_channel_order != CL_DEPTH && hr % [dev minimumLinearTextureAlignmentForPixelFormat:fmt->mtl] == 0;
+      if (view) {
+        m->buffer = shared, m->owns = true;
+        m->texture = [shared newTextureWithDescriptor:td offset:0 bytesPerRow:hr];
+      } else {
+        m->external->copied = shared;
+        m->texture = [dev newTextureWithDescriptor:td];
+      }
     } else {
       if (f->image_channel_data_type == CL_UNORM_INT8) td.usage |= MTLTextureUsagePixelFormatView;
       m->texture = [dev newTextureWithDescriptor:td];
@@ -393,6 +449,7 @@ API cl_int CL_API_CALL clGetImageInfo(cl_mem m, cl_image_info p, size_t size, vo
   case CL_IMAGE_BUFFER: return i.put<cl_mem>(m->parent && m->parent->type == CL_MEM_OBJECT_BUFFER ? m->parent.get() : nullptr);
   case CL_IMAGE_NUM_MIP_LEVELS: return i.put<cl_uint>(m->desc.num_mip_levels);
   case CL_IMAGE_NUM_SAMPLES: return i.put<cl_uint>(0);
+  case CL_IMAGE_D3D10_SUBRESOURCE_KHR: case CL_IMAGE_D3D11_SUBRESOURCE_KHR: return direct3DInfo(m, p, i);
   }
   return CL_INVALID_VALUE;
 }
@@ -403,6 +460,7 @@ static cl_int checkImage(cl_command_queue q, cl_mem m, cl_uint n, const cl_event
   if (!hostQueue(q)) return CL_INVALID_COMMAND_QUEUE;
   if (!valid(m) || !m->isImage()) return CL_INVALID_MEM_OBJECT;
   if (m->context.get() != q->context.get()) return CL_INVALID_CONTEXT;
+  if (cl_int e = checkHeld(m)) return e;
   return checkWaitList(q->context.get(), n, l);
 }
 

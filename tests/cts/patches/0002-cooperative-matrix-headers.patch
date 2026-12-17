@@ -1,0 +1,22 @@
+Newer OpenCL headers declare cl_khr_cooperative_matrix themselves.
+
+diff --git a/test_conformance/extensions/cl_khr_cooperative_matrix/cooperative_matrix.hpp b/test_conformance/extensions/cl_khr_cooperative_matrix/cooperative_matrix.hpp
+index 15d7a21..225c895 100644
+--- a/test_conformance/extensions/cl_khr_cooperative_matrix/cooperative_matrix.hpp
++++ b/test_conformance/extensions/cl_khr_cooperative_matrix/cooperative_matrix.hpp
+@@ -35,6 +35,7 @@
+ #include "halffp.hpp"
+ 
+ ////////////////////////////////>8////////////////////////////////
++#ifndef cl_khr_cooperative_matrix
+ // TODO: drop these when OpenCL-Headers supports the extension.
+ #define CL_DEVICE_COOPERATIVE_MATRIX_DEFAULT_SUB_GROUP_VARIANTS_KHR 0x1078
+ #define CL_DEVICE_COOPERATIVE_MATRIX_SUB_GROUP_VARIANTS_KHR 0x1079
+@@ -81,6 +82,7 @@ typedef cl_int CL_API_CALL clGetDeviceCooperativeMatrixInfoKHR_t(
+ 
+ typedef clGetDeviceCooperativeMatrixInfoKHR_t
+     *clGetDeviceCooperativeMatrixInfoKHR_fn;
++#endif
+ ////////////////////////////////>8////////////////////////////////
+ 
+ struct FloatBounds

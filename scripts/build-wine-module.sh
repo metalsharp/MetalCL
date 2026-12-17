@@ -37,8 +37,8 @@ for pe in $PES; do
     if test $pe = i386; then kill_at=-Wl,--kill-at entry=DllMain@12; fi
     if test $pe = aarch64; then nostdlib=''; fi
     mkdir -p "$OUT/$pe-windows" "$OBJ/$pe"
-    $cc -shared -O2 -Wall -Wno-nullability-completeness -I"$ROOT/vendor/opencl-headers" -I"$GEN" -I"$ROOT/src/wine/pe" \
-        -o "$OUT/$pe-windows/metalcl.dll" "$ROOT/src/wine/pe/metalcl.c" "$GEN/pe.gen.c" "$GEN/metalcl.def" -lntdll $kill_at
+    $cc -shared -O2 -Wall -Wno-nullability-completeness -I"$ROOT/vendor/opencl-headers" -I"$ROOT/include" -I"$GEN" -I"$ROOT/src/wine/pe" \
+        -o "$OUT/$pe-windows/metalcl.dll" "$ROOT/src/wine/pe/metalcl.c" "$ROOT/src/wine/pe/direct3d.c" "$GEN/pe.gen.c" "$GEN/metalcl.def" -lntdll $kill_at
     printf 'int __stdcall DllMain(void *i, unsigned int r, void *p) { return 1; }\n' > "$OBJ/$pe/opencl.c"
     $rc -O res "$ROOT/src/wine/rc/opencl.rc" -o "$OBJ/$pe/opencl.res"
     # shellcheck disable=SC2086

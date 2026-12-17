@@ -29,6 +29,22 @@ static const char kExtensions[] =
     "+cl_khr_subgroup_ballot,+cl_khr_subgroup_clustered_reduce,+cl_khr_subgroup_extended_types,"
     "+cl_khr_subgroup_non_uniform_arithmetic,+cl_khr_subgroup_non_uniform_vote,+cl_khr_subgroup_rotate,"
     "+cl_khr_subgroup_shuffle,+cl_khr_subgroup_shuffle_relative,+cl_ext_float_atomics";
+// Declarations that Clang's header lacks, added to it.
+static const char kDeclarations[] = R"(
+#ifndef cl_intel_bfloat16_conversions
+#define cl_intel_bfloat16_conversions 1
+#define __MCL_BFLOAT16(N) \
+  ushort##N __attribute__((overloadable, const)) intel_convert_bfloat16##N##_as_ushort##N(float##N); \
+  float##N __attribute__((overloadable, const)) intel_convert_as_bfloat16##N##_float##N(ushort##N);
+__MCL_BFLOAT16()
+__MCL_BFLOAT16(2)
+__MCL_BFLOAT16(3)
+__MCL_BFLOAT16(4)
+__MCL_BFLOAT16(8)
+__MCL_BFLOAT16(16)
+#undef __MCL_BFLOAT16
+#endif
+)";
 static const char kFeatures[] =
     ",+__opencl_c_3d_image_writes,+__opencl_c_atomic_order_acq_rel,+__opencl_c_atomic_order_seq_cst,"
     "+__opencl_c_atomic_scope_device,+__opencl_c_images,+__opencl_c_int64,+__opencl_c_read_write_images,"
@@ -104,7 +120,7 @@ std::unique_ptr<llvm::Module> compileSource(llvm::LLVMContext &ctx, const std::s
   // Real files stay visible, for -I; ours come first.
   auto mem = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
   mem->addFile("/__mcl/include/opencl-c-base.h", 0,
-               llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(mcl_opencl_c_base_h, mcl_opencl_c_base_h_size), "", false));
+               llvm::MemoryBuffer::getMemBufferCopy((llvm::StringRef(mcl_opencl_c_base_h, mcl_opencl_c_base_h_size) + kDeclarations).str()));
   for (auto &h : headers) mem->addFile("/__mcl/user/" + h.first, 0, llvm::MemoryBuffer::getMemBufferCopy(h.second));
   auto real = llvm::vfs::getRealFileSystem();
   if (!opt.drives.empty()) real = llvm::makeIntrusiveRefCnt<WindowsPaths>(real, opt.drives);
@@ -170,15 +186,19 @@ std::unique_ptr<llvm::Module> translateSpirv(llvm::LLVMContext &ctx, const std::
   opts.setGenKernelArgNameMDEnabled(true);
   opts.setDesiredBIsRepresentation(SPIRV::BIsRepresentation::OpenCL20);
   for (auto &s : spec) opts.setSpecConst(s.first, s.second);
-  std::istringstream in(il);
+  std::string err, rewritten = il;
+  if (!rewriteSpirv(rewritten, err)) return log += "error: " + err + "\n", nullptr;
+  std::istringstream in(rewritten);
   llvm::Module *m = nullptr;
-  std::string err;
   if (!llvm::readSpirv(ctx, opts, in, m, err) || !m) {
     log += "error: invalid SPIR-V: " + err + "\n";
     return nullptr;
   }
+  std::unique_ptr<llvm::Module> r(m);
+  if (!lowerMatrices(*m, err)) return log += "error: " + err + "\n", nullptr;
+  lowerFormats(*m);
   nameAddressSpaces(*m);
-  return std::unique_ptr<llvm::Module>(m);
+  return r;
 }
 
 } // namespace mcl
