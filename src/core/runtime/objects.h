@@ -526,12 +526,17 @@ void unshareGl(cl_context c);
 // external.mm
 struct Import { // from the properties of clCreateBufferWithProperties and clCreateImageWithProperties
   bool any = false;
-  int fd = -1;
+  mutable int fd = -1;
   std::vector<cl_mem_properties> list;
+  Import() = default;
+  Import(const Import &) = delete;
+  ~Import(); // a program keeps its descriptor when the call fails, but not one made for its handle
 };
 cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im);
 id<MTLBuffer> mapImport(cl_context c, const Import &im, size_t size, cl_int *err); // takes the handle
-bool offersExternal(); // file descriptors
+bool offersExternal(), offersExternalMemory(); // file descriptors, or a Windows program's handles
+const std::vector<cl_external_memory_handle_type_khr> &memoryHandleTypes();
+const std::vector<cl_external_semaphore_handle_type_khr> &semaphoreHandleTypes(bool exports);
 
 // image.mm: between an image and the shared memory it was made from
 void exchangeImage(Queue &q, cl_mem m, bool acquire);

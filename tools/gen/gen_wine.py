@@ -16,13 +16,13 @@ ap.add_argument("--out", required=True)
 ap.add_argument("sources", nargs="+")
 a = ap.parse_args()
 
-HANDLES = {f"cl_{n}" for n in "platform_id device_id context command_queue mem program kernel event sampler command_buffer_khr mutable_command_khr".split()}
+HANDLES = {f"cl_{n}" for n in "platform_id device_id context command_queue mem program kernel event sampler command_buffer_khr mutable_command_khr semaphore_khr".split()}
 # How many elements the arrays hold.
 COUNT = {"event_wait_list": "num_events_in_wait_list", "event_list": "num_events", "device_list": "num_devices", "devices": "num_devices",
          "mem_objects": "num_mem_objects", "mem_list": "num_mem_objects", "input_headers": "num_input_headers",
          "header_include_names": "num_input_headers", "input_programs": "num_input_programs", "strings": "count", "lengths": "count",
          "binaries": "num_devices", "svm_pointers": "num_svm_pointers", "sizes": "num_svm_pointers",
-         "args_mem_loc": "0", "args_mem_list": "0", "queues": "num_queues"}
+         "args_mem_loc": "0", "args_mem_list": "0", "queues": "num_queues", "sema_objects": "num_sema_objects"}
 OUT_COUNT = {"platforms": "num_entries", "devices": "num_entries", "kernels": "num_kernels", "out_devices": "num_devices",
              "suggested_local_work_size": "work_dim"}
 INFO = {  # queries whose results are pointer-sized
@@ -48,13 +48,14 @@ INFO = {  # queries whose results are pointer-sized
     "clGetEventProfilingInfo": "",
     "clGetCommandBufferInfo": "QUEUES_KHR CONTEXT_KHR",
     "clGetDeviceCooperativeMatrixInfo": "",
+    "clGetSemaphoreInfo": "CONTEXT_KHR DEVICE_HANDLE_LIST_KHR",
     "clGetGLTextureInfo": "",
     "clGetGLContextInfo": "ALL",
 }
 PREFIX = {"clGetDeviceInfo": "DEVICE", "clGetContextInfo": "CONTEXT", "clGetCommandQueueInfo": "QUEUE", "clGetMemObjectInfo": "MEM",
           "clGetImageInfo": "IMAGE", "clGetSamplerInfo": "SAMPLER", "clGetProgramInfo": "PROGRAM", "clGetProgramBuildInfo": "PROGRAM",
           "clGetKernelInfo": "KERNEL", "clGetKernelWorkGroupInfo": "KERNEL", "clGetEventInfo": "EVENT",
-          "clGetCommandBufferInfoKHR": "COMMAND_BUFFER"}
+          "clGetCommandBufferInfoKHR": "COMMAND_BUFFER", "clGetSemaphoreInfoKHR": "SEMAPHORE"}
 CALLBACK = {"clCreateContext": "context_error", "clCreateContextFromType": "context_error", "clBuildProgram": "program", "clCompileProgram": "program",
             "clLinkProgram": "program", "clSetEventCallback": "event", "clSetMemObjectDestructorCallback": "object",
             "clSetContextDestructorCallback": "object", "clSetProgramReleaseCallback": "object", "clEnqueueSVMFree": "svm_free"}

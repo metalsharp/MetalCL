@@ -23,15 +23,20 @@ const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr
 
 cl_int spirvInfo(cl_device_info q, Info &i);
 
-static const char kExternal[] = " cl_khr_external_memory cl_khr_external_memory_opaque_fd cl_khr_external_semaphore cl_khr_external_semaphore_opaque_fd";
+static std::string externalExtensions() {
+  std::string kind = g_native ? "opaque_fd" : "win32", s;
+  if (offersExternalMemory()) s += " cl_khr_external_memory cl_khr_external_memory_" + kind;
+  if (offersExternal()) s += " cl_khr_external_semaphore cl_khr_external_semaphore_" + kind;
+  return s;
+}
 
 // OpenGL sharing is there when the program uses WineMetalGL.
 static const char *deviceExtensions() {
-  static const std::string usual = std::string(kDeviceExtensions) + (offersExternal() ? kExternal : ""), all = usual + " cl_khr_gl_sharing";
+  static const std::string usual = std::string(kDeviceExtensions) + externalExtensions(), all = usual + " cl_khr_gl_sharing";
   return (offersGlSharing() ? all : usual).c_str();
 }
 static const char *platformExtensions() {
-  static const std::string all = std::string(kPlatformExtensions) + (offersExternal() ? kExternal : "");
+  static const std::string all = std::string(kPlatformExtensions) + externalExtensions();
   return all.c_str();
 }
 
@@ -163,10 +168,9 @@ API cl_int CL_API_CALL clGetPlatformInfo(cl_platform_id p, cl_platform_info q, s
   case CL_PLATFORM_EXTENSIONS_WITH_VERSION: return i.list(extensionList(platformExtensions()));
   case CL_PLATFORM_ICD_SUFFIX_KHR: return i.put("MCL");
   case CL_PLATFORM_SEMAPHORE_TYPES_KHR: return i.put<cl_semaphore_type_khr>(CL_SEMAPHORE_TYPE_BINARY_KHR);
-  case CL_PLATFORM_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR:
-    return i.list(std::vector<cl_external_memory_handle_type_khr>(offersExternal(), CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR));
-  case CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: case CL_PLATFORM_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
-    return i.list(std::vector<cl_external_semaphore_handle_type_khr>(offersExternal(), CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR));
+  case CL_PLATFORM_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR: return i.list(memoryHandleTypes());
+  case CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: return i.list(semaphoreHandleTypes(false));
+  case CL_PLATFORM_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR: return i.list(semaphoreHandleTypes(true));
   case CL_PLATFORM_HOST_TIMER_RESOLUTION: return i.put<cl_ulong>(42);
   }
   return CL_INVALID_VALUE;
@@ -251,8 +255,8 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   // A file descriptor always holds rows of texels, also for Vulkan's optimal tiling.
   case CL_DEVICE_EXTERNAL_MEMORY_IMPORT_ASSUME_LINEAR_IMAGES_HANDLE_TYPES_KHR:
   case CL_DEVICE_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR: return clGetPlatformInfo(d->platform, CL_PLATFORM_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR, size, value, ret);
-  case CL_DEVICE_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: case CL_DEVICE_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
-    return clGetPlatformInfo(d->platform, CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR, size, value, ret);
+  case CL_DEVICE_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: return i.list(semaphoreHandleTypes(false));
+  case CL_DEVICE_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR: return i.list(semaphoreHandleTypes(true));
   case CL_DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR: return l(CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR | CL_COMMAND_BUFFER_CAPABILITY_DEVICE_SIDE_ENQUEUE_KHR);
   case CL_DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
   case CL_DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR: return l(0);

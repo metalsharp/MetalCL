@@ -9,6 +9,8 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winternl.h"
+#include "wingdi.h"
+#include "ddk/d3dkmthk.h"
 #include "wine/unixlib.h"
 #undef CALLBACK
 #define CL_TARGET_OPENCL_VERSION 310

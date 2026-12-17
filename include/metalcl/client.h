@@ -3,6 +3,13 @@
 #define METALCL_CLIENT_H
 #include <stddef.h>
 
+/* cl_ext.h has these only with CL_ENABLE_BETA_EXTENSIONS. */
+#ifndef CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR
+#define CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR 0x2056
+#define CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KMT_KHR 0x2057
+#define CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_NAME_KHR 0x2068
+#endif
+
 struct mcl_client {
     size_t size;            /* sizeof(struct mcl_client) */
     /* What every handle's first word points to: the functions an ICD loader in the program
@@ -23,6 +30,11 @@ struct mcl_client {
      * WineMetalGL (winemetalgl/driver.h), which the caller releases, or NULL if it is not a
      * context of WineMetalGL's. Without this function it is taken as a wmgl_context. */
     void *(*gl_share_group)( size_t context );
+    /* For memory and semaphores of other APIs: the file descriptor behind a Windows handle,
+     * which the caller closes, or -1. type is one of the CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32
+     * or CL_SEMAPHORE_HANDLE_OPAQUE_WIN32 types, handle a HANDLE, a D3DKMT handle or the
+     * address of a name. Without this function there are no such extensions. */
+    int (*open_handle)( unsigned int type, unsigned long long handle );
 };
 
 /* Before any other call. Returns 0, or -1 if the library does not know the struct's size. */

@@ -1,7 +1,8 @@
 // Semaphores (cl_khr_semaphore), and what comes from and goes to other APIs and processes as
 // file descriptors: memory (cl_khr_external_memory_opaque_fd) and semaphores
 // (cl_khr_external_semaphore_opaque_fd). Memory is a POSIX shared memory object, which Metal
-// can use where it is mapped; a semaphore is a page of it (shared_semaphore.h). MetalVulkan
+// can use where it is mapped; a semaphore is a page of it (shared_semaphore.h). Windows
+// programs have handles instead, behind which Wine keeps such descriptors. MetalVulkan
 // makes and takes the same: docs/decisions/0008-external-memory.md.
 #include "objects.h"
 
@@ -19,7 +20,24 @@ struct _cl_semaphore_khr : mcl::Object<mcl::Magic::Semaphore> {
 
 namespace mcl {
 
-bool offersExternal() { return g_native; } // a host such as Wine has other handles
+bool offersExternal() { return g_native || g_client.open_handle; }
+// What a 32-bit program maps must lie where it can address it. (Wine does not give its Vulkan
+// programs such handles either.)
+bool offersExternalMemory() { return offersExternal() && g_client.pointer_size == sizeof(void *); }
+
+const std::vector<cl_external_memory_handle_type_khr> &memoryHandleTypes() {
+  static const std::vector<cl_external_memory_handle_type_khr> none, fd = {CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR},
+    win32 = {CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KHR, CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KMT_KHR, CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_NAME_KHR};
+  return !offersExternalMemory() ? none : g_native ? fd : win32;
+}
+// Wine has no way to make a handle for a descriptor that did not come from Vulkan.
+const std::vector<cl_external_semaphore_handle_type_khr> &semaphoreHandleTypes(bool exports) {
+  static const std::vector<cl_external_semaphore_handle_type_khr> none, fd = {CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR},
+    win32 = {CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR, CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KMT_KHR, CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_NAME_KHR};
+  return !offersExternal() ? none : g_native ? fd : exports ? none : win32;
+}
+template <class T> static bool has(const std::vector<T> &v, uint64_t x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+static int descriptor(uint64_t type, uint64_t handle) { return g_native ? (int)handle : g_client.open_handle((unsigned)type, handle); }
 
 // --- Memory ----------------------------------------------------------------------------
 
@@ -29,13 +47,14 @@ cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im) {
     cl_mem_properties name = *p++;
     im.list.push_back(name);
     if (!name) break;
-    switch (name) {
-    case CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR:
-      if (im.any || !offersExternal()) return CL_INVALID_PROPERTY;
-      im.any = true, im.fd = (int)*p;
+    if (has(memoryHandleTypes(), name)) {
+      if (im.any) return CL_INVALID_PROPERTY;
+      im.any = true, im.fd = descriptor(name, *p);
       im.list.push_back(*p++);
       if (im.fd < 0) return CL_INVALID_VALUE;
-      break;
+      continue;
+    }
+    switch (name) {
     case CL_MEM_DEVICE_HANDLE_LIST_KHR:
       if (devices) return CL_INVALID_PROPERTY;
       devices = true;
@@ -53,6 +72,8 @@ cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im) {
   return devices && !im.any ? CL_INVALID_PROPERTY : CL_SUCCESS;
 }
 
+Import::~Import() { if (!g_native && fd >= 0) close(fd); }
+
 id<MTLBuffer> mapImport(cl_context c, const Import &im, size_t size, cl_int *err) {
   struct stat st;
   *err = CL_INVALID_VALUE;
@@ -66,7 +87,7 @@ id<MTLBuffer> mapImport(cl_context c, const Import &im, size_t size, cl_int *err
   id<MTLBuffer> b = [c->mtl() newBufferWithBytesNoCopy:p length:length options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked
                                            deallocator:^(void *q, NSUInteger n) { munmap(q, n); }];
   if (!b) return munmap(p, length), nil;
-  close(im.fd); // it was given to OpenCL
+  close(std::exchange(im.fd, -1)); // it was given to OpenCL
   *err = CL_SUCCESS;
   return b;
 }
@@ -136,7 +157,7 @@ API cl_semaphore_khr CL_API_CALL clCreateSemaphoreWithPropertiesKHR(cl_context c
   std::set<cl_semaphore_properties_khr> seen;
   std::vector<cl_device_id> devices;
   size_t exports = 0;
-  int fd = -1;
+  uint64_t handle_type = 0, handle = 0;
   for (auto *p = props;;) {
     auto name = *p++;
     list.push_back(name);
@@ -153,26 +174,28 @@ API cl_semaphore_khr CL_API_CALL clCreateSemaphoreWithPropertiesKHR(cl_context c
       if (devices.size() != 1 || !valid(devices[0]) || std::find(c->devices.begin(), c->devices.end(), devices[0]) == c->devices.end()) return fail(CL_INVALID_DEVICE);
       break;
     case CL_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
-      if (!offersExternal()) return fail(CL_INVALID_PROPERTY);
       for (; list.push_back(*p), *p != CL_SEMAPHORE_EXPORT_HANDLE_TYPES_LIST_END_KHR; p++, exports++)
-        if (*p != CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR) return fail(CL_INVALID_PROPERTY);
+        if (!has(semaphoreHandleTypes(true), *p)) return fail(CL_INVALID_PROPERTY);
       p++;
       if (exports > 1) return fail(CL_INVALID_VALUE);
       break;
-    case CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR:
+    default:
+      if (!has(semaphoreHandleTypes(false), name) || handle_type) return fail(CL_INVALID_PROPERTY);
       list.push_back(*p);
-      fd = (int)*p++;
-      if (!offersExternal() || fd < 0) return fail(CL_INVALID_PROPERTY);
-      break;
-    default: return fail(CL_INVALID_PROPERTY);
+      handle_type = name, handle = *p++;
     }
   }
   if (!seen.count(CL_SEMAPHORE_TYPE_KHR)) return fail(CL_INVALID_VALUE);
   if (devices.empty() && c->devices.size() > 1) return fail(CL_INVALID_PROPERTY);
-  if (exports && fd >= 0) return fail(CL_INVALID_OPERATION);
+  if (exports && handle_type) return fail(CL_INVALID_OPERATION);
   @autoreleasepool {
+    int fd = handle_type ? descriptor(handle_type, handle) : -1;
+    if (handle_type && fd < 0) return fail(CL_INVALID_PROPERTY);
     auto s = fd >= 0 ? SharedSemaphore::import(c->mtl(), fd) : SharedSemaphore::create(c->mtl(), exports);
-    if (!s) return fail(fd >= 0 ? CL_INVALID_PROPERTY : CL_OUT_OF_RESOURCES);
+    if (!s) {
+      if (!g_native && fd >= 0) close(fd);
+      return fail(fd >= 0 ? CL_INVALID_PROPERTY : CL_OUT_OF_RESOURCES);
+    }
     auto *o = new _cl_semaphore_khr;
     o->context = Ref<_cl_context>(c);
     o->device = devices.empty() ? nullptr : devices[0];

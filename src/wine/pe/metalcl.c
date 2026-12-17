@@ -165,6 +165,8 @@ static BOOL init_unix_calls(void)
     if (!dispatcher || NtQueryVirtualMemory( GetCurrentProcess(), module, 1000, &unixlib, sizeof(unixlib), NULL ))
         return FALSE;
     unix_call_dispatcher = *dispatcher;
+    /* What opens the handles of other APIs' memory. Not every program has loaded it. */
+    LoadLibraryA( "win32u.dll" );
     return !mcl_call( call_init, &params );
 }
 
