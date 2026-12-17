@@ -4,6 +4,33 @@ Results of the [OpenCL Conformance Tests](https://github.com/KhronosGroup/OpenCL
 
 Khronos has not reviewed these results, and MetalCL is not a certified conformant implementation.
 
+## MetalCL 1.3.0
+
+The suites that test what 1.2 and 1.3 add, and those their changes could affect. The full run of every suite, below, is of 1.0.
+
+| Suite | macOS | x86_64 Wine, 64-bit | x86_64 Wine, 32-bit | arm64 Wine, 64-bit | arm64 Wine, 32-bit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `api` | 165 | 165 | 163 | 165 | 163 |
+| `basic` | 109 | 108 | 108 | 108 | 108 |
+| `buffers` | 94 | 94 | 94 | 94 | 94 |
+| `computeinfo` | 4 | 4 | 4 | 4 | 4 |
+| `generic_address_space` | 23 | 23 | 22 | 23 | 22 |
+| `printf` | 22 | 21, 1 failed | 21, 1 failed | 21, 1 failed | 21, 1 failed |
+| `extensions/cl_khr_command_buffer` | 121 | 121 | 114 | 121 | 114 |
+| `extensions/cl_khr_cooperative_matrix` | 22 | 22 | 22 | 22 | 22 |
+| `extensions/cl_khr_semaphore` | 29 | 27 | 27 | 27 | 27 |
+| `gl` |  | 51 | 51 | 51 | 51 |
+| `d3d10` |  | 6 | 6 | 6 | 6 |
+| `d3d11` |  | 6 | 6 | 6 | 6 |
+| `extensions/cl_khr_external_semaphore` | 10 | 9 |  | 9 |  |
+| `vulkan` | 17 | 11, 6 failed |  | 11, 6 failed |  |
+
+- **x86_64 Wine** is Wine Devel 11.23, except for `d3d10`, `d3d11`, `vulkan` and `cl_khr_external_semaphore`: those ran in MetalSharp's x86_64 Wine 12.0-rc1. In Wine Devel, `d3d11` passes as a 64-bit program, a 32-bit one crashes or hangs about half the time inside Wine's own Direct3D, also without OpenCL, and `d3d10` finds no device.
+- **`vulkan`, `cl_khr_external_semaphore` and `gl`** need versions of MetalVulkan, Wine and WineMetalGL that can share, which were built for these tests. The six `vulkan` tests that fail export a semaphore from a Windows program, which Wine has no function for.
+- **`printf`** fails in Wine for the reason given for 1.0.
+
+Also on macOS, none failed: `SVM` 17, `allocations` 12, `compiler` 75, `device_execution` 12, `events` 30, `mem_host_flags` 9, `multiple_device_context` 7, `pipes` 55, `subgroups` 12, `workgroups` 14, `images/clCopyImage` 672, `images/clFillImage` 216, `images/clGetInfo` 72, `images/clReadWriteImage` 288, `images/kernel_image_methods` 72 and `images/samplerlessReads` 216. `c11_atomics`, with the 64-bit types, passes all 34 from SPIR-V, on an earlier build that lacks the last changes.
+
 ## MetalCL 1.1.0
 
 The suites run for 1.1.0: every suite that tests what 1.1.0 adds, and those its changes could affect, natively on arm64. Each ran on the newest build of the 1.1.0 code at the time, in the last hours before the release. None failed. The full run of every suite, below, is of 1.0, in which double precision, the generic address space, program-scope variables, work-group collectives, pipes, enqueuing from kernels and mipmaps were skipped as not supported.
