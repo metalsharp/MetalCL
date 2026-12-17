@@ -4,6 +4,13 @@ Results of the [OpenCL Conformance Tests](https://github.com/KhronosGroup/OpenCL
 
 Khronos has not reviewed these results, and MetalCL is not a certified conformant implementation.
 
+## MetalCL 1.3.1
+
+The suites that the changes since 1.3.0 could affect. None failed.
+
+- **macOS:** `allocations` 12, `api` 165, `basic` 109, `buffers` 94, `compiler` 75, `computeinfo` 4, `device_execution` 12, `events` 30, `multiple_device_context` 7, `profiling` 33, `vulkan` 17, `extensions/cl_khr_command_buffer` 121, `extensions/cl_khr_external_semaphore` 10 and `extensions/cl_khr_semaphore` 29.
+- **Wine:** `events` 30, `multiple_device_context` 7 and `profiling` 33, each in x86_64 Wine (64-bit and 32-bit) and arm64 Wine (64-bit).
+
 ## MetalCL 1.3.0
 
 The suites that test what 1.2 and 1.3 add, and those their changes could affect. The full run of every suite, below, is of 1.0.
