@@ -25,6 +25,14 @@ bin/metalcl-run --relink ~/Applications/Example.app
 
 That replaces the developer's signature with one for this Mac only. Do not move MetalCL afterwards, because the app then has its path.
 
+### Houdini
+
+Houdini allows outside libraries, so `metalcl-run` works without changing it. Houdini 22.0.508 asks for a property that does not exist when it sees `cl_khr_device_uuid`, and then finds no device, so hide that extension:
+
+```sh
+METALCL_HIDE_EXTENSIONS=cl_khr_device_uuid bin/metalcl-run "/Applications/Houdini/Houdini22.0.508/Houdini FX 22.0.508.app/Contents/MacOS/houdinifx"
+```
+
 ## Link a program to MetalCL
 
 ```sh
@@ -52,3 +60,4 @@ OCL_ICD_FILENAMES=$PWD/lib/libMetalCL.dylib clinfo
 | `METALCL_LOG=1` | Prints errors, with the reason, to standard error |
 | `METALCL_CACHE=0` | Does not keep compiled kernels |
 | `METALCL_CACHE_DIR=DIR` | Keeps them here instead of in `~/Library/Caches/MetalCL` |
+| `METALCL_HIDE_EXTENSIONS=A,B` | Leaves these extensions out of the lists that the program reads, for one that uses them wrongly |

@@ -196,6 +196,7 @@ struct _cl_context : mcl::Object<mcl::Magic::Context> {
   std::mutex gl_lock;
   int direct3d = 0;                       // the version it shares objects with, 10 or 11, or 0: direct3d.mm
   id<MTLBuffer> device_events;
+  bool crosses = false;        // a command has waited for another queue's; under g_lock
   cl_event enqueuer = nullptr; // the kernel that may be enqueuing now, not a reference; under g_lock
 
   ~_cl_context();
@@ -431,13 +432,15 @@ struct Batch {
   Ref<_cl_event> part; // the command whose rest is in a later batch: commitPart()
   uint64_t value = 0; // of the queue's timeline, when done
   bool committed = false, completed = false;
+  bool signals = false; // the timeline, from the GPU
   size_t released = 0; // see _cl_context::released
 };
 void reclaim(cl_context c); // waits if much released memory is still in use
 
 struct Queue {
   id<MTLCommandQueue> mtl;
-  id<MTLSharedEvent> timeline;
+  id<MTLSharedEvent> timeline;      // signalled by the GPU, if the context's queues wait for each other
+  id<MTLSharedEvent> host_timeline; // the same values, signalled by the host when a batch has completed
   id<MTLFence> fence;
   uint64_t value = 0;
   std::shared_ptr<Batch> open;

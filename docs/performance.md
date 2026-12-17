@@ -56,6 +56,7 @@ Notes:
 - **LuxMark 3.1** (path tracing). Scores, MetalCL against Apple: Hotel 4,451 / 4,248; Microphone 15,375 / 15,124; LuxBall HDR 17,646 / 17,094.
 - **darktable 5.6.2**: its 193 integration tests give the same images as Apple's OpenCL, within rounding, in about the same time. (One module, *color reconstruction*, differs on both because its kernel reads a variable before setting it.)
 - **hashcat 8.1.0**: cracks the same hashes as Apple's OpenCL, natively and under Wine.
+- **Houdini FX 22**: simulations, in seconds, MetalCL against Apple. Vellum cloth 14.7 / 15.8, Vellum fluid 1.79 / 1.96, MPM 5.5 / 8.2, shallow water 1.14 / 1.22, height-field erosion 0.76 / 1.49, Pyro 5.6 / 5.6. The best of three runs each.
 - **clpeak**: compute and bandwidth figures match the hardware's limits and Apple's results.
 
 ## How the speed is reached

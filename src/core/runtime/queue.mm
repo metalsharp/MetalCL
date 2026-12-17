@@ -3,7 +3,8 @@
 // Commands are encoded in order into one open Metal command buffer per queue, which is
 // committed by a flush, a wait, or when it is large enough. A fence chains the encoders,
 // since nothing is hazard-tracked (the GPU reaches memory through pointers). Queues wait for
-// each other through shared events. A command that depends on something only the host can
+// each other through shared events. Signalling one from the GPU makes every wait for a batch
+// up to 90 us longer, so batches do it only once a queue has waited for another. A command that depends on something only the host can
 // finish - a user event, or a pending read into the memory it writes from - stays on the
 // host until then.
 #include "objects.h"
@@ -116,7 +117,7 @@ static void commit(cl_command_queue q) {
     q->context->releasing += b->released;
     q->context->reclaim.push_back({q, b});
   }
-  [b->cb encodeSignalEvent:q->timeline value:b->value];
+  if ((b->signals = q->context->crosses)) [b->cb encodeSignalEvent:q->timeline value:b->value];
   b->residency = q->context->residency();
   b->residency.attach(b->cb);
   q->in_flight.push_back(b);
@@ -167,8 +168,9 @@ static bool ready(cl_command_queue q, cl_event e, std::vector<std::pair<id<MTLSh
     // What finish() does happens on the host, after the GPU's signal.
     if (d->finish && d->hold) return false;
     if (d->queue.get() == q) continue;
+    q->context->crosses = true;
     if (!d->batch->committed) commit(d->queue.get());
-    waits.push_back({d->queue->timeline, d->batch->value});
+    waits.push_back({d->batch->signals ? d->queue->timeline : d->queue->host_timeline, d->batch->value});
   }
   // What kernels enqueue is collected when they have run, from device queues that all of them
   // share. With two at once, one would take the other's, or half of it.
@@ -243,6 +245,7 @@ static void finishBatches(cl_command_queue q, Calls &calls) {
     auto f = q->in_flight.front();
     q->in_flight.pop_front();
     f->completed = true;
+    if (!f->signals) q->host_timeline.signaledValue = f->value;
     cl_int status = CL_COMPLETE;
     if (f->cb.status == MTLCommandBufferStatusError) {
       logf("command buffer failed: %s", f->cb.error.description.UTF8String);
@@ -482,6 +485,7 @@ static cl_command_queue makeQueue(cl_context ctx, cl_device_id dev, cl_command_q
   @autoreleasepool {
     q->mtl = [dev->mtl newCommandQueueWithMaxCommandBufferCount:kMaxInFlight + 64];
     q->timeline = [dev->mtl newSharedEvent];
+    q->host_timeline = [dev->mtl newSharedEvent];
     q->fence = [dev->mtl newFence];
   }
   if (!q->mtl) return unref(q), fail(CL_OUT_OF_RESOURCES);
