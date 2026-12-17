@@ -17,6 +17,7 @@
 #include "../../../include/metalcl/client.h"
 #include "../compiler/abi.h"
 #include "../compiler/compiler.h"
+#include "shared_semaphore.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -38,6 +39,7 @@ namespace mcl {
 
 // client.mm
 extern mcl_client g_client;
+extern bool g_native; // it is the default one
 void *allocObject(size_t size);
 void freeObject(void *p, size_t size);
 id<MTLBuffer> visibleBuffer(id<MTLDevice> d, size_t size); // memory the program can be given a pointer to
@@ -48,7 +50,7 @@ extern std::condition_variable g_changed; // an event completed
 
 enum class Magic : uint32_t {
   Platform = 0x4d434c50, Device = 0x4d434c44, Context = 0x4d434c43, Queue = 0x4d434c51, Mem = 0x4d434c4d,
-  Sampler = 0x4d434c53, Program = 0x4d434c47, Kernel = 0x4d434c4b, Event = 0x4d434c45, CommandBuffer = 0x4d434c42, Dead = 0xdeadc1c1
+  Sampler = 0x4d434c53, Program = 0x4d434c47, Kernel = 0x4d434c4b, Event = 0x4d434c45, CommandBuffer = 0x4d434c42, Semaphore = 0x4d434c53 + 0x100, Dead = 0xdeadc1c1
 };
 
 template <Magic M> struct Object {
@@ -234,6 +236,14 @@ struct GlObject { // gl_sharing.mm
 };
 } // namespace mcl
 
+namespace mcl {
+// Memory from outside OpenCL: external.mm. An image that a linear texture cannot show has its
+// own storage, with copies when it is acquired and released.
+struct External {
+  id<MTLBuffer> copied; // the shared memory, if the image is not a view of it
+};
+} // namespace mcl
+
 struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   static constexpr auto kMagic = mcl::Magic::Mem;
   mcl::Ref<_cl_context> context;
@@ -265,6 +275,7 @@ struct _cl_mem : mcl::Object<mcl::Magic::Mem> {
   id<MTLBuffer> descriptor; // mcl::ImageDescriptor
 
   std::unique_ptr<mcl::GlObject> gl; // made from an OpenGL object
+  std::unique_ptr<mcl::External> external; // made from an external memory handle
 
   std::atomic<int> arg_refs{0}; // the references that kernel arguments hold
   std::atomic<bool> announced{false};
@@ -384,6 +395,7 @@ struct _cl_event : mcl::Object<mcl::Magic::Event> {
   std::vector<mcl::Ref<_cl_event>> deps;      // must be ahead of this one on the GPU
   std::vector<mcl::Ref<_cl_event>> host_deps; // must have completed
   bool hold = false;                          // later commands wait for finish()
+  bool publish = false;                       // others wait for it: committed at once
   bool enqueues = false;                      // may enqueue kernels: one at a time in a context
   bool deferred = false;                      // finish() started work that completes the command
   bool encoded = false;
@@ -510,6 +522,19 @@ bool offersGlSharing();
 // Sets the context's OpenGL objects from CL_GL_CONTEXT_KHR's value.
 cl_int shareGl(cl_context c, cl_context_properties context);
 void unshareGl(cl_context c);
+
+// external.mm
+struct Import { // from the properties of clCreateBufferWithProperties and clCreateImageWithProperties
+  bool any = false;
+  int fd = -1;
+  std::vector<cl_mem_properties> list;
+};
+cl_int importOf(cl_context c, const cl_mem_properties *props, Import &im);
+id<MTLBuffer> mapImport(cl_context c, const Import &im, size_t size, cl_int *err); // takes the handle
+bool offersExternal(); // file descriptors
+
+// image.mm: between an image and the shared memory it was made from
+void exchangeImage(Queue &q, cl_mem m, bool acquire);
 
 const void *extensionAddress(const char *name);
 

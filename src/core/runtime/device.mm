@@ -16,17 +16,23 @@ const char kDeviceExtensions[] =
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
-    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_cooperative_matrix cl_khr_icd cl_ext_float_atomics "
+    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_cooperative_matrix cl_khr_semaphore cl_khr_icd cl_ext_float_atomics "
     "cl_intel_bfloat16_conversions";
 const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
-                                   "cl_khr_il_program cl_khr_suggested_local_work_size";
+                                   "cl_khr_il_program cl_khr_suggested_local_work_size cl_khr_semaphore";
 
 cl_int spirvInfo(cl_device_info q, Info &i);
 
+static const char kExternal[] = " cl_khr_external_memory cl_khr_external_memory_opaque_fd cl_khr_external_semaphore cl_khr_external_semaphore_opaque_fd";
+
 // OpenGL sharing is there when the program uses WineMetalGL.
 static const char *deviceExtensions() {
-  static const std::string all = std::string(kDeviceExtensions) + " cl_khr_gl_sharing";
-  return offersGlSharing() ? all.c_str() : kDeviceExtensions;
+  static const std::string usual = std::string(kDeviceExtensions) + (offersExternal() ? kExternal : ""), all = usual + " cl_khr_gl_sharing";
+  return (offersGlSharing() ? all : usual).c_str();
+}
+static const char *platformExtensions() {
+  static const std::string all = std::string(kPlatformExtensions) + (offersExternal() ? kExternal : "");
+  return all.c_str();
 }
 
 static std::vector<cl_name_version> extensionList(const char *s) {
@@ -115,6 +121,23 @@ cl_platform_id platform() {
   return p;
 }
 
+// The same as MoltenVK's, which is how a program finds the Vulkan device that can share memory
+// with this one: MVKPhysicalDevice::populateDeviceIDProperties().
+static std::array<cl_uchar, CL_UUID_SIZE_KHR> deviceUuid(id<MTLDevice> d) {
+  auto v = NSProcessInfo.processInfo.operatingSystemVersion;
+  float version = (float)v.majorVersion + (float)v.minorVersion / 100.0f + (float)v.patchVersion / 10000.0f, major, minor = std::modf(version, &major);
+  uint32_t apple = 10;
+  while (apple && ![d supportsFamily:(MTLGPUFamily)(MTLGPUFamilyApple1 + apple - 1)]) apple--;
+  uint32_t mac = [d supportsFamily:MTLGPUFamilyMac2] ? 2 : 0;
+  uint32_t ids[2] = {NSSwapHostIntToBig(0x106b), NSSwapHostIntToBig(((uint32_t)major << 24) + ((uint32_t)(uint8_t)(minor * 100) << 16) + (mac << 8) + apple)};
+  uint64_t place = 0;
+  for (uint64_t x : {(uint64_t)d.location, (uint64_t)d.locationNumber, (uint64_t)d.peerGroupID, (uint64_t)d.peerIndex}) place = (place * 33) ^ x;
+  place = NSSwapHostLongLongToBig(place);
+  std::array<cl_uchar, CL_UUID_SIZE_KHR> u;
+  memcpy(u.data(), ids, 8), memcpy(u.data() + 8, &place, 8);
+  return u;
+}
+
 } // namespace mcl
 
 using namespace mcl;
@@ -136,9 +159,14 @@ API cl_int CL_API_CALL clGetPlatformInfo(cl_platform_id p, cl_platform_info q, s
   case CL_PLATFORM_NUMERIC_VERSION: return i.put<cl_version>(CL_MAKE_VERSION(3, 1, 0));
   case CL_PLATFORM_NAME: return i.put("MetalCL");
   case CL_PLATFORM_VENDOR: return i.put("MetalSharp");
-  case CL_PLATFORM_EXTENSIONS: return i.put(kPlatformExtensions);
-  case CL_PLATFORM_EXTENSIONS_WITH_VERSION: return i.list(extensionList(kPlatformExtensions));
+  case CL_PLATFORM_EXTENSIONS: return i.put(platformExtensions());
+  case CL_PLATFORM_EXTENSIONS_WITH_VERSION: return i.list(extensionList(platformExtensions()));
   case CL_PLATFORM_ICD_SUFFIX_KHR: return i.put("MCL");
+  case CL_PLATFORM_SEMAPHORE_TYPES_KHR: return i.put<cl_semaphore_type_khr>(CL_SEMAPHORE_TYPE_BINARY_KHR);
+  case CL_PLATFORM_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR:
+    return i.list(std::vector<cl_external_memory_handle_type_khr>(offersExternal(), CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR));
+  case CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: case CL_PLATFORM_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+    return i.list(std::vector<cl_external_semaphore_handle_type_khr>(offersExternal(), CL_SEMAPHORE_HANDLE_OPAQUE_FD_KHR));
   case CL_PLATFORM_HOST_TIMER_RESOLUTION: return i.put<cl_ulong>(42);
   }
   return CL_INVALID_VALUE;
@@ -219,6 +247,12 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_QUEUE_ON_HOST_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
   case CL_DEVICE_COOPERATIVE_MATRIX_POINTER_ALIGNMENT_KHR: return u(1); // the component's own, then
   case CL_DEVICE_COOPERATIVE_MATRIX_STRIDE_MULTIPLE_KHR: return u(1);
+  case CL_DEVICE_SEMAPHORE_TYPES_KHR: return clGetPlatformInfo(d->platform, CL_PLATFORM_SEMAPHORE_TYPES_KHR, size, value, ret);
+  // A file descriptor always holds rows of texels, also for Vulkan's optimal tiling.
+  case CL_DEVICE_EXTERNAL_MEMORY_IMPORT_ASSUME_LINEAR_IMAGES_HANDLE_TYPES_KHR:
+  case CL_DEVICE_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR: return clGetPlatformInfo(d->platform, CL_PLATFORM_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR, size, value, ret);
+  case CL_DEVICE_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR: case CL_DEVICE_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR:
+    return clGetPlatformInfo(d->platform, CL_PLATFORM_SEMAPHORE_IMPORT_HANDLE_TYPES_KHR, size, value, ret);
   case CL_DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR: return l(CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR | CL_COMMAND_BUFFER_CAPABILITY_DEVICE_SIDE_ENQUEUE_KHR);
   case CL_DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
   case CL_DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR: return l(0);
@@ -304,15 +338,19 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_INTEGER_DOT_PRODUCT_ACCELERATION_PROPERTIES_4x8BIT_PACKED_KHR:
     return i.put(cl_device_integer_dot_product_acceleration_properties_khr{});
   // cl_khr_device_uuid
-  case CL_DEVICE_UUID_KHR: case CL_DRIVER_UUID_KHR: {
+  case CL_DEVICE_UUID_KHR: return i.put(deviceUuid(d->mtl));
+  case CL_DRIVER_UUID_KHR: {
     uint8_t v[CL_UUID_SIZE_KHR] = "MetalCL";
-    uint64_t r = q == CL_DEVICE_UUID_KHR ? d->mtl.registryID : 0x4d65746c;
-    memcpy(v + 8, &r, 8);
+    memcpy(v + 8, "leMt", 4);
     return i.bytes(v, sizeof v);
   }
-  case CL_DEVICE_LUID_VALID_KHR: return b(false);
-  case CL_DEVICE_LUID_KHR: return i.put(std::array<cl_uchar, CL_LUID_SIZE_KHR>{});
-  case CL_DEVICE_NODE_MASK_KHR: return u(0);
+  // Windows' LUIDs are not known here.
+  case CL_DEVICE_LUID_VALID_KHR: return b(g_native);
+  case CL_DEVICE_LUID_KHR: {
+    uint64_t id = g_native ? NSSwapHostLongLongToBig(d->mtl.registryID) : 0;
+    return i.bytes(&id, CL_LUID_SIZE_KHR);
+  }
+  case CL_DEVICE_NODE_MASK_KHR: return u(g_native);
   }
   return spirvInfo(q, i);
 }

@@ -5,6 +5,7 @@
 namespace mcl {
 
 mcl_client g_client = {sizeof(mcl_client), nullptr, sizeof(void *)};
+bool g_native = true;
 
 // Objects of 32-bit programs come from chunks that are never given back: objects are freed
 // on Metal's threads too, and the same few sizes recur.
@@ -62,5 +63,6 @@ const char *visibleString(const char *s) {
 API int mcl_set_client(const mcl_client *c) {
   if (!c || c->size != sizeof *c || (c->pointer_size != sizeof(void *) && !(c->alloc && c->free))) return -1;
   mcl::g_client = *c;
+  mcl::g_native = false;
   return 0;
 }

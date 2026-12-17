@@ -222,7 +222,7 @@ static bool pump(cl_command_queue q, Calls &calls) {
       continue;
     }
     if (e->hold) q->holding = e, commit(q);
-    else if (q->profiling() || ++q->encoded >= kBatchCommands || q->context->released >= kReleased) commit(q);
+    else if (e->publish || q->profiling() || ++q->encoded >= kBatchCommands || q->context->released >= kReleased) commit(q);
   }
   if (q->waiting.empty()) g_blocked.erase(q);
   else g_blocked.insert(q);

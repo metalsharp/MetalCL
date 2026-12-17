@@ -86,6 +86,7 @@ void _cl_mem::becomeStale() {
     if (m->owns) c->untrack(m->buffer);
     if (m->texture) c->untrack(m->texture);
     if (m->descriptor) c->untrack(m->descriptor);
+    if (m->external && m->external->copied) c->untrack(m->external->copied), m->external->copied = nil;
     m->owns = false, m->buffer = nil, m->texture = nil, m->descriptor = nil;
     parents.push_back(std::move(m->parent));
   }
@@ -97,6 +98,7 @@ _cl_mem::~_cl_mem() {
     if (stale) std::erase(context->stale, this);
   }
   if (owns) context->untrack(buffer);
+  if (external && external->copied) context->untrack(external->copied);
   if (texture) context->untrack(texture);
   if (descriptor) context->untrack(descriptor);
 }
@@ -105,7 +107,9 @@ static cl_mem makeBuffer(cl_context c, const cl_mem_properties *props, cl_mem_fl
   auto fail = [&](cl_int e) { if (err) *err = e; return nullptr; };
   if (!valid(c)) return fail(CL_INVALID_CONTEXT);
   if (flags & CL_MEM_KERNEL_READ_AND_WRITE) return fail(CL_INVALID_VALUE);
-  if (props && *props) return fail(CL_INVALID_PROPERTY);
+  Import im;
+  if (cl_int e = importOf(c, props, im)) return fail(e);
+  if (im.any && flags & (CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR | CL_MEM_COPY_HOST_PTR)) return fail(CL_INVALID_VALUE);
   cl_int e = checkMemFlags(flags, host_ptr);
   if (e == CL_INVALID_VALUE) return fail(e);
   if (!size || size > c->devices[0]->max_alloc) return fail(CL_INVALID_BUFFER_SIZE);
@@ -115,10 +119,16 @@ static cl_mem makeBuffer(cl_context c, const cl_mem_properties *props, cl_mem_fl
   auto *m = new _cl_mem;
   m->context = Ref<_cl_context>(c);
   m->flags = flags, m->size = size;
-  if (props) m->properties = {0};
+  m->properties = std::move(im.list);
   @autoreleasepool {
     reclaim(c);
-    if (!allocate(m, host_ptr)) return unref(m), fail(CL_MEM_OBJECT_ALLOCATION_FAILURE);
+    if (im.any) {
+      m->buffer = mapImport(c, im, size, &e);
+      if (!m->buffer) return unref(m), fail(e);
+      m->external = std::make_unique<External>();
+      m->owns = true;
+      c->track(m->buffer);
+    } else if (!allocate(m, host_ptr)) return unref(m), fail(CL_MEM_OBJECT_ALLOCATION_FAILURE);
   }
   if (err) *err = CL_SUCCESS;
   return m;
