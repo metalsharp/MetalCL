@@ -7,8 +7,6 @@
 // calls of __spirv_* functions of everything that is done with one.
 #include "air_private.h"
 #include "internal.h"
-#define SPV_ENABLE_UTILITY_CODE
-#include "spirv.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include <map>
@@ -20,8 +18,6 @@ namespace mcl {
 namespace {
 
 constexpr unsigned kTile = 8, kLanes = 32, kPart = kTile * kTile / kLanes; // elements of a tile per lane
-
-constexpr StringLiteral kElement = "__mcl_matrix.";
 
 struct Matrix {
   Type *type;
@@ -173,7 +169,7 @@ private:
     Operation o{c, n, matrixOf(c->getType()), {}, "", 0};
     for (Value *a : c->args()) o.args.push_back(matrixOf(a->getType()));
     StringRef all = n, id = n, rest;
-    if (id.consume_front(kElement)) { // from expandElements()
+    if (id.consume_front(kElement)) { // from rewriteSpirv()
       o.name = id.take_until([](char c) { return c == '.'; });
       if (id.drop_front(o.name.size() + 1).consumeInteger(10, o.index)) return fail("unknown function on matrices: " + all);
       operations.push_back(std::move(o));
@@ -390,95 +386,6 @@ private:
 };
 
 } // namespace
-
-// The translator cannot take an element out of a matrix that is a value, or put one in. These
-// instructions become calls of functions that Matrices knows, "extract.<index>.<type's id>".
-std::string expandElements(const std::string &il) {
-  std::vector<uint32_t> in(il.size() / 4);
-  memcpy(in.data(), il.data(), in.size() * 4);
-  if (in.size() < 5 || in[0] != SpvMagicNumber) return il;
-  struct Type { uint32_t op; std::vector<uint32_t> of; }; // what it consists of
-  std::map<uint32_t, Type> types;
-  std::map<uint32_t, uint32_t> type_of;
-  std::map<std::string, uint32_t> functions;
-  std::vector<uint32_t> out, declared, decorated;
-  size_t annotations = 0, body = 0; // where they go in `out`
-  uint32_t &bound = in[3];
-  auto put = [](std::vector<uint32_t> &to, uint32_t op, std::initializer_list<uint32_t> w, ArrayRef<uint32_t> more = {}) {
-    to.push_back(uint32_t(w.size() + more.size() + 1) << 16 | op);
-    to.insert(to.end(), w), to.insert(to.end(), more.begin(), more.end());
-  };
-  auto function = [&](bool insert, uint32_t matrix, uint32_t index) {
-    std::string name = (kElement + (insert ? "insert." : "extract.") + Twine(index) + "." + Twine(matrix)).str();
-    uint32_t &f = functions[name];
-    if (f) return f;
-    f = bound++;
-    uint32_t element = types[matrix].of[0], type = bound++, result = insert ? matrix : element;
-    std::vector<uint32_t> words(name.size() / 4 + 1);
-    memcpy(words.data(), name.data(), name.size());
-    words.push_back(SpvLinkageTypeImport);
-    put(decorated, SpvOpDecorate, {f, SpvDecorationLinkageAttributes}, words);
-    if (insert) put(declared, SpvOpTypeFunction, {type, result, matrix, element});
-    else put(declared, SpvOpTypeFunction, {type, result, matrix});
-    return f;
-  };
-  out.assign(in.begin(), in.begin() + 5);
-  for (size_t at = 5, n; at < in.size(); at += n) {
-    n = in[at] >> 16;
-    uint32_t op = in[at] & 0xffff;
-    if (!n || at + n > in.size()) return il;
-    ArrayRef<uint32_t> w(&in[at], n);
-    bool has_id = false, has_type = false;
-    SpvHasResultAndType((SpvOp)op, &has_id, &has_type);
-    if (has_id && has_type && n > 2) type_of[w[2]] = w[1];
-    if (has_id && !has_type && n > 1 && !annotations && op != SpvOpString && op != SpvOpExtInstImport && op != SpvOpDecorationGroup) annotations = out.size();
-    if (op == SpvOpFunction && !body) body = out.size();
-    if (op == SpvOpTypeCooperativeMatrixKHR || op == SpvOpTypeVector) types[w[1]] = {op, {w[2]}};
-    else if (op == SpvOpTypeArray) types[w[1]] = {op, {w[2]}};
-    else if (op == SpvOpTypeStruct) types[w[1]] = {op, w.drop_front(2).vec()};
-    bool insert = op == SpvOpCompositeInsert;
-    if ((insert || op == SpvOpCompositeExtract) && body) {
-      uint32_t composite = w[insert ? 4 : 3], type = type_of[composite];
-      ArrayRef<uint32_t> path = w.drop_front(insert ? 5 : 4);
-      size_t depth = 0;
-      while (depth < path.size() && types.count(type) && types[type].op != SpvOpTypeCooperativeMatrixKHR) {
-        const Type &t = types[type];
-        uint32_t i = t.op == SpvOpTypeStruct ? path[depth] : 0;
-        if (i >= t.of.size()) return il;
-        type = t.of[i], depth++;
-      }
-      if (depth + 1 == path.size() && types.count(type) && types[type].op == SpvOpTypeCooperativeMatrixKHR) {
-        uint32_t matrix = composite, f = function(insert, type, path[depth]);
-        if (depth) put(out, SpvOpCompositeExtract, {type, matrix = bound++, composite}, path.take_front(depth));
-        if (!insert) put(out, SpvOpFunctionCall, {w[1], w[2], f, matrix});
-        else if (!depth) put(out, SpvOpFunctionCall, {w[1], w[2], f, matrix, w[3]});
-        else {
-          uint32_t changed = bound++;
-          put(out, SpvOpFunctionCall, {type, changed, f, matrix, w[3]});
-          put(out, SpvOpCompositeInsert, {w[1], w[2], changed, composite}, path.take_front(depth));
-        }
-        continue;
-      }
-    }
-    out.insert(out.end(), w.begin(), w.end());
-  }
-  if (functions.empty()) return il;
-  for (auto &[name, f] : functions) {
-    StringRef s(name);
-    uint32_t matrix = 0;
-    bool insert = s.contains(".insert.");
-    s.rsplit('.').second.getAsInteger(10, matrix);
-    uint32_t element = types[matrix].of[0];
-    put(declared, SpvOpFunction, {insert ? matrix : element, f, SpvFunctionControlMaskNone, f + 1});
-    put(declared, SpvOpFunctionParameter, {matrix, bound++});
-    if (insert) put(declared, SpvOpFunctionParameter, {element, bound++});
-    put(declared, SpvOpFunctionEnd, {});
-  }
-  out.insert(out.begin() + body, declared.begin(), declared.end());
-  out.insert(out.begin() + annotations, decorated.begin(), decorated.end());
-  out[3] = bound;
-  return std::string((const char *)out.data(), out.size() * 4);
-}
 
 bool lowerMatrices(Module &m, std::string &why) { return Matrices(m, why).run(); }
 

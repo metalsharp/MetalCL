@@ -16,7 +16,8 @@ const char kDeviceExtensions[] =
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
-    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_cooperative_matrix cl_khr_icd cl_ext_float_atomics";
+    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_cooperative_matrix cl_khr_icd cl_ext_float_atomics "
+    "cl_intel_bfloat16_conversions";
 const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
                                    "cl_khr_il_program cl_khr_suggested_local_work_size";
 
@@ -349,6 +350,7 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
   static const char *sets[] = {"OpenCL.std"};
   static const char *exts[] = {"SPV_KHR_bit_instructions", "SPV_KHR_cooperative_matrix", "SPV_KHR_expect_assume", "SPV_KHR_integer_dot_product", "SPV_KHR_linkonce_odr",
                                "SPV_KHR_no_integer_wrap_decoration", "SPV_KHR_subgroup_rotate",
+                               "SPV_KHR_bfloat16", "SPV_EXT_float8", "SPV_INTEL_bfloat16_conversion",
                                "SPV_EXT_shader_atomic_float_add", "SPV_EXT_shader_atomic_float_min_max"};
   static const cl_uint caps[] = {
       SpvCapabilityAddresses, SpvCapabilityLinkage, SpvCapabilityKernel, SpvCapabilityVector16,
@@ -359,7 +361,8 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
       SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT,
-      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64, SpvCapabilityInt64Atomics, SpvCapabilityCooperativeMatrixKHR};
+      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64, SpvCapabilityInt64Atomics, SpvCapabilityCooperativeMatrixKHR,
+      SpvCapabilityBFloat16TypeKHR, SpvCapabilityBFloat16DotProductKHR, SpvCapabilityFloat8EXT, SpvCapabilityBFloat16ConversionINTEL};
   auto strings = [&](const char *const *list, size_t n) {
     std::vector<const char *> v;
     for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));

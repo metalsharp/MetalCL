@@ -19,7 +19,7 @@ own. Which ones was measured for each lane. `matrix.cc` uses that order for ever
   the sum is then added to the accumulator in integers, saturating or wrapping.
 
 SPIRV-LLVM-Translator crashes on an element taken out of a matrix that is a value.
-`expandElements` turns those instructions into function calls before the translator sees them.
+`spirv.cc` turns those instructions into function calls before the translator sees them.
 
 **Limits:** rows and columns are multiples of 8, and the pipeline must run SIMD groups of 32,
 which is checked when a kernel is created.

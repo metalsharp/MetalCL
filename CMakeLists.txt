@@ -70,8 +70,8 @@ target_compile_options(downgrade PRIVATE -include ${CMAKE_SOURCE_DIR}/${LLDG}/co
 
 add_library(MetalCLCompiler SHARED
   ${CORE}/compiler/compiler.cc ${CORE}/compiler/options.cc ${CORE}/compiler/frontend.cc ${CORE}/compiler/air_lower.cc
-  ${CORE}/compiler/air_ops.cc ${CORE}/compiler/generic.cc ${CORE}/compiler/matrix.cc ${CORE}/compiler/fp64.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
-set_source_files_properties(${CORE}/compiler/matrix.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/vendor/spirv-headers")
+  ${CORE}/compiler/air_ops.cc ${CORE}/compiler/generic.cc ${CORE}/compiler/matrix.cc ${CORE}/compiler/spirv.cc ${CORE}/compiler/fp64.cc ${CORE}/compiler/metallib.cc ${GEN}/embed.S)
+set_source_files_properties(${CORE}/compiler/spirv.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/vendor/spirv-headers")
 set_source_files_properties(${CORE}/compiler/metallib.cc PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/${LLDG}/include;-I${CMAKE_SOURCE_DIR}/${LLDG}/common")
 target_compile_definitions(MetalCLCompiler PRIVATE METALCL_VERSION="${PROJECT_VERSION}")
 foreach(t downgrade MetalCLCompiler)
