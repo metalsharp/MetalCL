@@ -303,7 +303,7 @@ static NTSTATUS (WINAPI *pD3DKMTDestroySynchronizationObject)( const D3DKMT_DEST
 static NTSTATUS unix_fd( D3DKMT_HANDLE object, int *fd )
 {
     D3DKMT_ESCAPE escape = { 0 };
-    escape.Type = D3DKMT_ESCAPE_GET_UNIX_FD_WINE;
+    escape.Type = (D3DKMT_ESCAPETYPE)0x80000003; /* D3DKMT_ESCAPE_GET_UNIX_FD_WINE, which Wine's headers have since 12.0 */
     escape.hContext = object;
     escape.pPrivateDriverData = fd;
     escape.PrivateDriverDataSize = sizeof(*fd);
