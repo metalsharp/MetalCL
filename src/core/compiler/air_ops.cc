@@ -269,7 +269,7 @@ static void underLock(Module &m, Instruction *i) {
   };
   auto elected = [&](IRBuilder<> &b) { return simd(b, "air.simd_is_first", i1, {}); };
 
-  IRBuilder<> entry(&*f->getEntryBlock().getFirstInsertionPt());
+  IRBuilder<> entry(&f->getEntryBlock(), f->getEntryBlock().getFirstInsertionPt()); // it can be empty now
   Value *spin = entry.CreateAlloca(i32);
 
   IRBuilder<> b(before);
