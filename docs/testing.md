@@ -35,6 +35,13 @@ The [conformance workflow](../.github/workflows/conformance.yml) runs every suit
 
 Build the tests with llvm-mingw, for x86_64 or i686, against an import library from [`tests/wine/implib.sh`](../tests/wine/implib.sh). [`tests/wine/setup.sh`](../tests/wine/setup.sh) makes a prefix that uses a module from your build tree, without changing the Wine installation.
 
+### With Vulkan and Direct3D
+
+The runner leaves these out, since they need another driver. Start their programs from the build tree.
+
+- `vulkan` and `extensions/cl_khr_external_semaphore` need a build with `VULKAN_IS_SUPPORTED=ON` and MetalVulkan as the Vulkan driver.
+- `d3d10` and `d3d11` are Windows programs, built with `D3D10_IS_SUPPORTED=ON` and `D3D11_IS_SUPPORTED=ON`.
+
 ## Our own tests
 
 | Test | What it checks |
