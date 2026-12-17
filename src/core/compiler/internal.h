@@ -38,4 +38,8 @@ bool writeMetallib(llvm::Module &, const std::vector<KernelInfo> &, std::string 
 
 constexpr unsigned kAirMajor = 2, kAirMinor = 7, kMetalMajor = 3, kMetalMinor = 2, kMacosMajor = 15;
 
+// Cooperative matrices (matrix.cc): in SPIR-V before it is translated, and as the translator leaves them.
+std::string expandElements(const std::string &il);
+bool lowerMatrices(llvm::Module &, std::string &why);
+
 } // namespace mcl

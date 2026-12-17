@@ -16,7 +16,7 @@ const char kDeviceExtensions[] =
     "cl_khr_spirv_queries cl_khr_spirv_no_integer_wrap_decoration cl_khr_subgroup_ballot "
     "cl_khr_subgroup_clustered_reduce cl_khr_subgroup_extended_types cl_khr_subgroup_non_uniform_arithmetic "
     "cl_khr_subgroup_non_uniform_vote cl_khr_subgroup_rotate cl_khr_subgroup_shuffle cl_khr_subgroup_shuffle_relative "
-    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_icd cl_ext_float_atomics";
+    "cl_khr_suggested_local_work_size cl_khr_command_buffer cl_khr_cooperative_matrix cl_khr_icd cl_ext_float_atomics";
 const char kPlatformExtensions[] = "cl_khr_icd cl_khr_extended_versioning cl_khr_create_command_queue "
                                    "cl_khr_il_program cl_khr_suggested_local_work_size";
 
@@ -216,6 +216,8 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
   case CL_DEVICE_ENDIAN_LITTLE: case CL_DEVICE_AVAILABLE: case CL_DEVICE_COMPILER_AVAILABLE: case CL_DEVICE_LINKER_AVAILABLE: return b(true);
   case CL_DEVICE_EXECUTION_CAPABILITIES: return l(CL_EXEC_KERNEL);
   case CL_DEVICE_QUEUE_ON_HOST_PROPERTIES: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
+  case CL_DEVICE_COOPERATIVE_MATRIX_POINTER_ALIGNMENT_KHR: return u(1); // the component's own, then
+  case CL_DEVICE_COOPERATIVE_MATRIX_STRIDE_MULTIPLE_KHR: return u(1);
   case CL_DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR: return l(CL_COMMAND_BUFFER_CAPABILITY_KERNEL_PRINTF_KHR | CL_COMMAND_BUFFER_CAPABILITY_DEVICE_SIDE_ENQUEUE_KHR);
   case CL_DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR: return l(CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE | CL_QUEUE_PROFILING_ENABLE);
   case CL_DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR: return l(0);
@@ -316,9 +318,36 @@ API cl_int CL_API_CALL clGetDeviceInfo(cl_device_id d, cl_device_info q, size_t 
 
 namespace mcl {
 // cl_khr_spirv_queries: what SPIRV-LLVM-Translator accepts and the back end supports.
+// Cooperative matrices: what the compiler (matrix.cc) can multiply.
+static std::vector<cl_device_cooperative_matrix_variant_khr> matrixVariants() {
+  struct Types { cl_uint a, b, c, r; bool saturating; };
+#define T(x) CL_DEVICE_COOPERATIVE_MATRIX_COMPONENT_TYPE_##x##_KHR
+  static const Types types[] = {
+      {T(FP32), T(FP32), T(FP32), T(FP32), false},      {T(FP16), T(FP16), T(FP16), T(FP16), false},      {T(FP16), T(FP16), T(FP32), T(FP32), false},
+      {T(SINT8), T(SINT8), T(SINT32), T(SINT32), false}, {T(UINT8), T(UINT8), T(UINT32), T(UINT32), false}, {T(UINT8), T(SINT8), T(SINT32), T(SINT32), false},
+      {T(SINT8), T(UINT8), T(SINT32), T(SINT32), false}, {T(SINT8), T(SINT8), T(SINT32), T(SINT32), true},  {T(UINT8), T(UINT8), T(UINT32), T(UINT32), true},
+      {T(UINT8), T(SINT8), T(SINT32), T(SINT32), true},  {T(SINT8), T(UINT8), T(SINT32), T(SINT32), true}};
+#undef T
+  std::vector<cl_device_cooperative_matrix_variant_khr> v;
+  for (cl_uint n : {8, 16, 32})
+    for (auto &t : types) v.push_back({n, n, n, t.a, t.b, t.c, t.r, t.saturating});
+  return v;
+}
+API cl_int CL_API_CALL clGetDeviceCooperativeMatrixInfoKHR(cl_device_id d, cl_device_cooperative_matrix_info_khr q, size_t in, const void *iv, size_t size, void *value, size_t *ret) {
+  if (!valid(d)) return CL_INVALID_DEVICE;
+  Info i{size, value, ret};
+  switch (q) {
+  case CL_DEVICE_COOPERATIVE_MATRIX_DEFAULT_SUB_GROUP_VARIANTS_KHR: return i.list(matrixVariants());
+  case CL_DEVICE_COOPERATIVE_MATRIX_SUB_GROUP_VARIANTS_KHR:
+    if (!iv || in != sizeof(cl_uint)) return CL_INVALID_VALUE;
+    return i.list(*(const cl_uint *)iv == 32 ? matrixVariants() : std::vector<cl_device_cooperative_matrix_variant_khr>());
+  }
+  return CL_INVALID_VALUE;
+}
+
 cl_int spirvInfo(cl_device_info q, Info &i) {
   static const char *sets[] = {"OpenCL.std"};
-  static const char *exts[] = {"SPV_KHR_bit_instructions", "SPV_KHR_expect_assume", "SPV_KHR_integer_dot_product", "SPV_KHR_linkonce_odr",
+  static const char *exts[] = {"SPV_KHR_bit_instructions", "SPV_KHR_cooperative_matrix", "SPV_KHR_expect_assume", "SPV_KHR_integer_dot_product", "SPV_KHR_linkonce_odr",
                                "SPV_KHR_no_integer_wrap_decoration", "SPV_KHR_subgroup_rotate",
                                "SPV_EXT_shader_atomic_float_add", "SPV_EXT_shader_atomic_float_min_max"};
   static const cl_uint caps[] = {
@@ -330,7 +359,7 @@ cl_int spirvInfo(cl_device_info q, Info &i) {
       SpvCapabilityGroupNonUniformBallot, SpvCapabilityGroupNonUniformShuffle, SpvCapabilityGroupNonUniformShuffleRelative, SpvCapabilityGroupNonUniformClustered,
       SpvCapabilityGroupNonUniformRotateKHR, SpvCapabilityBitInstructions, SpvCapabilityExpectAssumeKHR, SpvCapabilityDotProduct,
       SpvCapabilityDotProductInput4x8Bit, SpvCapabilityDotProductInput4x8BitPacked, SpvCapabilityAtomicFloat32AddEXT, SpvCapabilityAtomicFloat32MinMaxEXT,
-      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64, SpvCapabilityInt64Atomics};
+      SpvCapabilityGenericPointer, SpvCapabilityImageMipmap, SpvCapabilityPipes, SpvCapabilityDeviceEnqueue, SpvCapabilityFloat64, SpvCapabilityInt64Atomics, SpvCapabilityCooperativeMatrixKHR};
   auto strings = [&](const char *const *list, size_t n) {
     std::vector<const char *> v;
     for (size_t k = 0; k < n; k++) v.push_back(visibleString(list[k]));

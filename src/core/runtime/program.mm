@@ -101,6 +101,7 @@ static id<MTLComputePipelineState> pipeline(Executable &x, const KernelInfo &k, 
   NSError *e = nil;
   p = [x.context->mtl() newComputePipelineStateWithDescriptor:d options:0 reflection:nil error:&e];
   if (!p) err = e.localizedDescription.UTF8String ?: "pipeline creation failed";
+  if (p && k.uses_matrices && p.threadExecutionWidth != 32) p = nil, err = "a kernel with cooperative matrices did not get SIMD groups of 32";
   return p;
 }
 

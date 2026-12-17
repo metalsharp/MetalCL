@@ -47,6 +47,7 @@ INFO = {  # queries whose results are pointer-sized
     "clGetEventInfo": "COMMAND_QUEUE CONTEXT",
     "clGetEventProfilingInfo": "",
     "clGetCommandBufferInfo": "QUEUES_KHR CONTEXT_KHR",
+    "clGetDeviceCooperativeMatrixInfo": "",
     "clGetGLTextureInfo": "",
     "clGetGLContextInfo": "ALL",
 }

@@ -170,15 +170,17 @@ std::unique_ptr<llvm::Module> translateSpirv(llvm::LLVMContext &ctx, const std::
   opts.setGenKernelArgNameMDEnabled(true);
   opts.setDesiredBIsRepresentation(SPIRV::BIsRepresentation::OpenCL20);
   for (auto &s : spec) opts.setSpecConst(s.first, s.second);
-  std::istringstream in(il);
+  std::istringstream in(expandElements(il));
   llvm::Module *m = nullptr;
   std::string err;
   if (!llvm::readSpirv(ctx, opts, in, m, err) || !m) {
     log += "error: invalid SPIR-V: " + err + "\n";
     return nullptr;
   }
+  std::unique_ptr<llvm::Module> r(m);
+  if (!lowerMatrices(*m, err)) return log += "error: " + err + "\n", nullptr;
   nameAddressSpaces(*m);
-  return std::unique_ptr<llvm::Module>(m);
+  return r;
 }
 
 } // namespace mcl

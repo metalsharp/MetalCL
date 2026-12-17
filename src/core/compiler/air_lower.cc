@@ -55,6 +55,7 @@ const Input kInputs[] = {
     {"__mcl_group_pos", "air.threadgroup_position_in_grid", true},
     {"__mcl_local_size", "air.threads_per_threadgroup", true},
     {"__mcl_simd_lane", "air.thread_index_in_simdgroup", false},
+    {"__mcl_matrix_lane", "air.thread_index_in_simdgroup", false}, // matrix.cc: counts on 32 lanes
     {"__mcl_simd_size", "air.threads_per_simdgroup", false},
     {"__mcl_simd_id", "air.simdgroup_index_in_threadgroup", false},
     {"__mcl_simd_count", "air.simdgroups_per_threadgroup", false},
@@ -664,6 +665,8 @@ uint32_t mdInt(const Function *f, const char *kind, unsigned i) {
 
 void Lower::describe(Function *f, KernelInfo &k) {
   k.name = f->getName().str();
+  if (Function *lane = M.getFunction("__mcl_matrix_lane"))
+    k.uses_matrices = any_of(lane->users(), [&](User *u) { return isa<Instruction>(u) && cast<Instruction>(u)->getFunction() == f; });
   auto add = [&](const std::string &s) { k.attributes += (k.attributes.empty() ? "" : " ") + s; };
   if (MDNode *n = f->getMetadata("vec_type_hint")) {
     std::string s;

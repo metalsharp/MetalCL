@@ -42,6 +42,7 @@ void *CL_API_CALL clGetExtensionFunctionAddress(const char *name) {
   E(clCommandNDRangeKernelKHR);
   E(clCommandSVMMemcpyKHR);
   E(clCommandSVMMemFillKHR);
+  E(clGetDeviceCooperativeMatrixInfoKHR);
   E(clGetGLContextInfoKHR);
   E(clCreateFromGLBuffer);
   E(clCreateFromGLTexture);
