@@ -28,6 +28,14 @@ static Compiler *compiler() {
       path = self.substr(0, self.rfind('/') + 1) + path;
     }
     void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h && dladdr((void *)&compiler, &me)) {
+      // In an iOS app both are frameworks, side by side in the app's Frameworks folder.
+      std::string self = me.dli_fname;
+      size_t dir = self.rfind('/');
+      size_t frameworks = dir == std::string::npos ? dir : self.rfind('/', dir - 1);
+      if (frameworks != std::string::npos)
+        h = dlopen((self.substr(0, frameworks + 1) + "MetalCLCompiler.framework/MetalCLCompiler").c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
     auto make = h ? (Compiler * (*)(uint32_t)) dlsym(h, "mcl_compiler_create") : nullptr;
     Compiler *r = make ? make(kCompilerAbi) : nullptr;
     if (!r) fprintf(stderr, "MetalCL: cannot load the compiler: %s\n", h ? "version mismatch" : dlerror());

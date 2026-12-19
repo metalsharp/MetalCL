@@ -8,6 +8,17 @@ set(METALCL_LLVM "" CACHE PATH "LLVM, Clang and SPIRV-LLVM-Translator 23 for the
 set(METALCL_LLVM_TOOLS "${METALCL_LLVM}" CACHE PATH "The same for this machine, to build the kernel library")
 option(METALCL_TESTS "Build the tests" ON)
 
+# -DCMAKE_SYSTEM_NAME=iOS builds the iOS core (docs/ios.md): the two libraries as frameworks, as an iOS app
+# carries them, without the parts that only a Mac has.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(METALCL_IOS ON)
+  set(METALCL_TESTS OFF CACHE BOOL "" FORCE)
+  if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 17.0)
+  endif()
+else()
+  set(METALCL_IOS OFF)
+endif()
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 15.0)
 endif()
@@ -25,8 +36,8 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-find_package(LLVM REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/llvm NO_DEFAULT_PATH)
-find_package(Clang REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/clang NO_DEFAULT_PATH)
+find_package(LLVM REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/llvm NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+find_package(Clang REQUIRED CONFIG PATHS ${METALCL_LLVM}/lib/cmake/clang NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
 if(NOT LLVM_VERSION_MAJOR EQUAL 23)
   message(FATAL_ERROR "MetalCL needs LLVM 23 (found ${LLVM_PACKAGE_VERSION}): earlier ones do not know OpenCL C 3.1")
@@ -94,10 +105,22 @@ add_library(MetalCL SHARED ${RUNTIME} ${GEN}/dispatch.inc)
 target_include_directories(MetalCL PRIVATE ${GEN} vendor/opencl-headers vendor/spirv-headers)
 target_compile_definitions(MetalCL PRIVATE METALCL_VERSION="${PROJECT_VERSION}")
 target_compile_options(MetalCL PRIVATE -fobjc-arc -Wall -Wno-unguarded-availability-new -Wno-deprecated-declarations)
-target_link_libraries(MetalCL PRIVATE "-framework Metal" "-framework Foundation" "-framework IOKit" "-framework CoreFoundation")
+target_link_libraries(MetalCL PRIVATE "-framework Metal" "-framework Foundation" "-framework CoreFoundation")
+if(NOT METALCL_IOS)
+  target_link_libraries(MetalCL PRIVATE "-framework IOKit")
+endif()
 target_link_options(MetalCL PRIVATE -Wl,-dead_strip)
 set_target_properties(MetalCL PROPERTIES INSTALL_NAME_DIR "@rpath")
 add_dependencies(MetalCL MetalCLCompiler) # loaded at run time
+
+if(METALCL_IOS)
+  foreach(t MetalCL MetalCLCompiler)
+    set_target_properties(${t} PROPERTIES FRAMEWORK TRUE MACOSX_FRAMEWORK_IDENTIFIER org.metalsharp.metalcl.${t}
+      MACOSX_FRAMEWORK_SHORT_VERSION_STRING ${PROJECT_VERSION} MACOSX_FRAMEWORK_BUNDLE_VERSION ${PROJECT_VERSION}
+      XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
+  endforeach()
+  return() # iOS has no OpenCL.framework of Apple's to stand in for, and the tests run on a Mac
+endif()
 
 # Stands in for Apple's framework: MetalCL, and the functions that only Apple has.
 add_library(OpenCL SHARED src/native/apple.c)

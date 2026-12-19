@@ -94,6 +94,7 @@ On an Apple M6 with a 12-core GPU. Above 1 is faster than Apple. Tested with Lux
 ## Docs
 
 - [Mac programs](docs/using-native.md): installing, `metalcl-run`, linking, the Khronos ICD loader, settings, and how MetalCL differs from Apple's OpenCL.
+- [iOS apps](docs/ios.md): the iOS core, how to build it and what differs. Built, not yet run on a device.
 - [Wine and CrossOver](docs/using-wine.md): installing into a prefix or bottle, and the limits of 32-bit programs.
 - [Conformance results](docs/conformance.md): every run, with the reason for each failing and skipped test.
 - [Unsupported](docs/unsupported.md): the optional parts of OpenCL 3.1 that MetalCL does not have, and why.

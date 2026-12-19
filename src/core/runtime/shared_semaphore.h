@@ -7,9 +7,12 @@
 // event: it has one of its own, which follows the count of completed signals by a thread.
 #pragma once
 #import <Metal/Metal.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <libproc.h>
+#endif
 #include <atomic>
 #include <functional>
-#include <libproc.h>
 #include <memory>
 #include <mutex>
 #include <os/os_sync_wait_on_address.h>
@@ -77,9 +80,15 @@ class SharedSemaphore : public std::enable_shared_from_this<SharedSemaphore> {
 
   static void self(uint64_t &pid, uint64_t &start) {
     static const uint64_t started = [] {
+#if TARGET_OS_OSX
       proc_bsdinfo i{};
       proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &i, sizeof i);
       return i.pbi_start_tvsec * 1000000 + i.pbi_start_tvusec;
+#else
+      // iOS has no libproc. An app there shares the page with nobody but itself, so what tells this process from
+      // an earlier one with its number only has to differ: the time this was first asked.
+      return (uint64_t)clock_gettime_nsec_np(CLOCK_REALTIME) / 1000;
+#endif
     }();
     pid = getpid(), start = started;
   }

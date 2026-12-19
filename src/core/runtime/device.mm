@@ -1,7 +1,10 @@
 // The platform and its devices.
 #include "objects.h"
 #include "spirv.h"
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #import <IOKit/IOKitLib.h>
+#endif
 #include <array>
 
 namespace mcl {
@@ -89,8 +92,12 @@ cl_platform_id platform() {
   static cl_platform_id p = [] {
     auto *p = new _cl_platform_id;
     @autoreleasepool {
-      NSMutableArray<id<MTLDevice>> *all = [MTLCopyAllDevices() mutableCopy];
       id<MTLDevice> first = MTLCreateSystemDefaultDevice();
+#if TARGET_OS_OSX
+      NSMutableArray<id<MTLDevice>> *all = [MTLCopyAllDevices() mutableCopy];
+#else
+      NSMutableArray<id<MTLDevice>> *all = [NSMutableArray array]; // iOS has the one
+#endif
       if (first && ![all containsObject:first]) [all insertObject:first atIndex:0];
       for (id<MTLDevice> m in all) {
         // Buffers by address, and bindless textures, need Metal 3 and a unified GPU.
@@ -116,6 +123,7 @@ cl_platform_id platform() {
           d->linear_align = std::max<size_t>(d->linear_align, [m minimumLinearTextureAlignmentForPixelFormat:f]);
         d->max_texels = 1ull << 28;
         int n = 0;
+#if TARGET_OS_OSX
         // The GPU core count is in the I/O registry; performance cores would be a poor guess.
         io_registry_entry_t e = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(m.registryID));
         if (e) {
@@ -126,6 +134,7 @@ cl_platform_id platform() {
           }
           IOObjectRelease(e);
         }
+#endif // iOS keeps the I/O registry to itself: the guess below stands
         d->units = n > 0 ? n : 8;
         d->samplers = [m newBufferWithLength:kLocksAt + kLocks * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         for (int i = 0; i < 10; i++) {
@@ -152,7 +161,9 @@ static std::array<cl_uchar, CL_UUID_SIZE_KHR> deviceUuid(id<MTLDevice> d) {
   uint32_t mac = [d supportsFamily:MTLGPUFamilyMac2] ? 2 : 0;
   uint32_t ids[2] = {NSSwapHostIntToBig(0x106b), NSSwapHostIntToBig(((uint32_t)major << 24) + ((uint32_t)(uint8_t)(minor * 100) << 16) + (mac << 8) + apple)};
   uint64_t place = 0;
+#if TARGET_OS_OSX
   for (uint64_t x : {(uint64_t)d.location, (uint64_t)d.locationNumber, (uint64_t)d.peerGroupID, (uint64_t)d.peerIndex}) place = (place * 33) ^ x;
+#endif // an iOS device has one GPU, and no place to tell it by
   place = NSSwapHostLongLongToBig(place);
   std::array<cl_uchar, CL_UUID_SIZE_KHR> u;
   memcpy(u.data(), ids, 8), memcpy(u.data() + 8, &place, 8);
