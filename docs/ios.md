@@ -2,7 +2,7 @@
 
 MetalCL builds for iOS from the same sources: `MetalCL.framework` (the OpenCL API and the runtime) and `MetalCLCompiler.framework` (the compiler), for arm64 devices on iOS 17 or later. An app that carries both has OpenCL 3.1 on the device's GPU, compiled on the device.
 
-**It has been built and linked, and never run**: no device and no Simulator was at hand when it was made. Treat it as a port to try, not as a tested release. The conformance tests have not been run on iOS.
+**It has been built and linked, and never run on a device.** Treat it as a port to try, not as a tested release. The conformance tests have not been run on iOS.
 
 ## Build
 
@@ -37,4 +37,4 @@ scripts/build-ios.sh toolchain-work/build/llvm-ios-arm64 toolchain-work/install/
 | The compiled-program cache | In the app's own container |
 | App size | The compiler adds about 80 MB before the App Store's thinning |
 
-The Simulator is not built: add `-DCMAKE_OSX_SYSROOT=iphonesimulator` to both scripts' CMake calls to try it.
+The Simulator cannot run it. MetalCL needs a GPU of Apple's family 7 with Metal 3 (an A14 or later), and the iOS Simulator's GPU reports family 2 and no Metal 3, on any Mac: tried in an iPhone 17 Simulator on iOS 27.3, `clGetDeviceIDs` answers `CL_DEVICE_NOT_FOUND`, as it should. Only a device can run the iOS core.
