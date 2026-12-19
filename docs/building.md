@@ -27,6 +27,8 @@ scripts/build.sh toolchain
 | `libMetalCL.dylib` | The OpenCL API and the runtime |
 | `libMetalCLCompiler.dylib` | The compiler. The first library loads it when a program is built, from the directory that it is in itself. |
 
+For iOS, see [the iOS core](ios.md).
+
 To work on one architecture, use CMake directly: `cmake -G Ninja -B build/arm64 -DMETALCL_LLVM=$PWD/toolchain/llvm-arm64`.
 
 ## The Wine module

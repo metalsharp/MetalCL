@@ -3,7 +3,24 @@
 // program pointers that mean the same on both.
 #include "objects.h"
 #include <mach/mach.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #include <mach/mach_vm.h>
+#else
+// iOS has the same calls under their older names; an address is as wide there.
+#include <mach/vm_map.h>
+static inline kern_return_t mach_vm_remap(vm_map_t target, mach_vm_address_t *address, mach_vm_size_t size, mach_vm_offset_t mask, int flags,
+                                          vm_map_t source, mach_vm_address_t from, boolean_t copy, vm_prot_t *cur, vm_prot_t *max,
+                                          vm_inherit_t inheritance) {
+  vm_address_t at = (vm_address_t)*address;
+  kern_return_t r = vm_remap(target, &at, (vm_size_t)size, (vm_address_t)mask, flags, source, (vm_address_t)from, copy, cur, max, inheritance);
+  *address = at;
+  return r;
+}
+static inline kern_return_t mach_vm_deallocate(vm_map_t target, mach_vm_address_t address, mach_vm_size_t size) {
+  return vm_deallocate(target, (vm_address_t)address, (vm_size_t)size);
+}
+#endif
 
 using namespace mcl;
 using Svm = _cl_context::Svm;
