@@ -397,4 +397,149 @@ private:
 bool softenDouble(Module &m, std::string &why) { return Soft(m, false).run(why); }
 bool lateDouble(Module &m, std::string &why) { return Soft(m, true).run(why); }
 
+static bool manyOf(const Type *t) { return isa<FixedVectorType>(t) && cast<FixedVectorType>(t)->getNumElements() > 2; }
+// On an M1, Metal's compiler crashes on a freeze of these.
+static bool wideLongs(const Type *t) { return manyOf(t) && t->getScalarType()->isIntegerTy(64); }
+
+// What is left of doubles after lateDouble: functions that were not inlined pass and return them, and LLVM's optimizer
+// freezes them, and the library has tables. On an M1, Metal's compiler crashes on kernels with these. Their bits go
+// through instead. Vectors of more than two go through one by one, and come back in private memory, because it crashes on
+// most functions that take and return those too.
+void doublesAsBits(Module &m) {
+  LLVMContext &c = m.getContext();
+  auto as = [&](Type *t) { return t->getScalarType()->isDoubleTy() ? t->getWithNewType(Type::getInt64Ty(c)) : t; };
+  auto recast = [](Instruction *before, Value *v, Type *t) -> Value * {
+    if (v->getType() == t) return v;
+    if (auto *b = dyn_cast<BitCastInst>(v); b && b->getOperand(0)->getType() == t) return b->getOperand(0);
+    return CastInst::Create(Instruction::BitCast, v, t, "", before->getIterator());
+  };
+  for (Function &f : make_early_inc_range(m)) {
+    if (f.isDeclaration() || !f.hasLocalLinkage()) continue;
+    // A wide vector is as many parameters as it has elements, and a wide result is a pointer to it. Other vectors of
+    // more than two in these functions go through the same way.
+    Type *result = as(f.getReturnType());
+    bool by_pointer = wideLongs(result);
+    AttributeList of = f.getAttributes();
+    SmallVector<Type *, 16> params;
+    SmallVector<AttributeSet, 16> sets;
+    bool same = result == f.getReturnType() && !by_pointer;
+    for (Argument &a : f.args()) {
+      Type *t = as(a.getType());
+      bool wide = manyOf(t);
+      same &= t == a.getType() && !wideLongs(t);
+      params.append(wide ? cast<FixedVectorType>(t)->getNumElements() : 1, wide ? t->getScalarType() : t);
+      // An attribute of a double can be one that an integer must not have.
+      sets.resize(params.size(), t == a.getType() && !wide ? of.getParamAttrs(a.getArgNo()) : AttributeSet());
+    }
+    if (same || !all_of(f.users(), [&](User *u) { return isa<CallInst>(u) && cast<CallInst>(u)->getCalledFunction() == &f; })) continue;
+    if (by_pointer) params.push_back(PointerType::get(c, 0)), sets.push_back(AttributeSet());
+    auto *type = FunctionType::get(by_pointer ? Type::getVoidTy(c) : result, params, false);
+    Function *n = Function::Create(type, f.getLinkage(), f.getAddressSpace(), "", &m);
+    n->takeName(&f);
+    n->setCallingConv(f.getCallingConv());
+    n->setAttributes(AttributeList::get(c, of.getFnAttrs(), result == f.getReturnType() && !by_pointer ? of.getRetAttrs() : AttributeSet(), sets));
+    if (by_pointer) {
+      n->setMemoryEffects(n->getMemoryEffects() | MemoryEffects::argMemOnly(ModRefInfo::Mod));
+      n->removeFnAttr(Attribute::Speculatable);
+    }
+    n->splice(n->end(), &f);
+    Instruction *first = &*n->getEntryBlock().getFirstInsertionPt();
+    unsigned at = 0;
+    for (Argument &a : f.args()) {
+      Type *t = as(a.getType());
+      Value *v;
+      if (manyOf(t)) {
+        v = PoisonValue::get(t);
+        IRBuilder<> b(first);
+        for (unsigned k = 0; k < cast<FixedVectorType>(t)->getNumElements(); k++) v = b.CreateInsertElement(v, n->getArg(at++), k);
+      } else {
+        v = n->getArg(at++);
+        v->takeName(&a);
+      }
+      a.replaceAllUsesWith(recast(first, v, a.getType()));
+    }
+    for (BasicBlock &b : *n)
+      if (auto *r = dyn_cast<ReturnInst>(b.getTerminator()); r && r->getReturnValue()) {
+        Value *v = recast(r, r->getReturnValue(), result);
+        if (!by_pointer) {
+          r->setOperand(0, v);
+          continue;
+        }
+        IRBuilder<> ir(r);
+        for (unsigned k = 0; k < cast<FixedVectorType>(result)->getNumElements(); k++)
+          ir.CreateStore(ir.CreateExtractElement(v, k), ir.CreateConstInBoundsGEP1_64(ir.getInt64Ty(), n->getArg(at), k));
+        ir.CreateRetVoid();
+        r->eraseFromParent();
+      }
+    for (User *u : make_early_inc_range(f.users())) {
+      auto *call = cast<CallInst>(u);
+      IRBuilder<> b(call);
+      SmallVector<Value *, 16> args;
+      for (Value *a : call->args()) {
+        Type *t = as(a->getType());
+        Value *v = recast(call, a, t);
+        if (!manyOf(t)) args.push_back(v);
+        else
+          for (unsigned k = 0; k < cast<FixedVectorType>(t)->getNumElements(); k++) args.push_back(b.CreateExtractElement(v, k));
+      }
+      if (by_pointer) {
+        IRBuilder<> e(&*call->getFunction()->getEntryBlock().getFirstInsertionPt());
+        args.push_back(e.CreateAlloca(ArrayType::get(e.getInt64Ty(), cast<FixedVectorType>(result)->getNumElements())));
+      }
+      CallInst *r = b.CreateCall(type, n, args);
+      r->setCallingConv(call->getCallingConv());
+      Value *v = r;
+      if (by_pointer) {
+        v = PoisonValue::get(result);
+        for (unsigned k = 0; k < cast<FixedVectorType>(result)->getNumElements(); k++)
+          v = b.CreateInsertElement(v, b.CreateLoad(b.getInt64Ty(), b.CreateConstInBoundsGEP1_64(b.getInt64Ty(), args.back(), k)), k);
+      }
+      if (!call->use_empty()) call->replaceAllUsesWith(recast(call, v, call->getType()));
+      call->eraseFromParent();
+    }
+    f.eraseFromParent();
+  }
+  for (Function &f : m)
+    for (Instruction &i : make_early_inc_range(instructions(f))) {
+      auto *z = dyn_cast<FreezeInst>(&i);
+      if (!z) continue;
+      Type *t = as(z->getType());
+      if (t == z->getType()) continue;
+      Value *bits = IRBuilder<>(z).CreateFreeze(recast(z, z->getOperand(0), t));
+      for (User *u : make_early_inc_range(z->users())) // most take the bits
+        if (u->getType() == bits->getType() && isa<BitCastInst>(u)) u->replaceAllUsesWith(bits);
+      if (!z->use_empty()) z->replaceAllUsesWith(recast(z, bits, z->getType()));
+      z->eraseFromParent();
+    }
+  for (Function &f : m)
+    for (Instruction &i : instructions(f)) // there and back
+      if (auto *b = isa<BitCastInst>(i) ? dyn_cast<BitCastInst>(i.getOperand(0)) : nullptr; b && b->getOperand(0)->getType() == i.getType())
+        i.replaceAllUsesWith(b->getOperand(0));
+  for (GlobalVariable &g : make_early_inc_range(m.globals())) {
+    auto *table = g.hasInitializer() ? dyn_cast<ConstantDataArray>(g.getInitializer()) : nullptr;
+    if (!table || !table->getElementType()->isDoubleTy() || !g.hasLocalLinkage()) continue;
+    SmallVector<uint64_t, 64> words;
+    for (unsigned i = 0; i < table->getNumElements(); i++) words.push_back(table->getElementAsAPFloat(i).bitcastToAPInt().getZExtValue());
+    Constant *w = ConstantDataArray::get(c, words);
+    auto *n = new GlobalVariable(m, w->getType(), g.isConstant(), g.getLinkage(), w, "", &g, g.getThreadLocalMode(), g.getAddressSpace());
+    n->copyAttributesFrom(&g);
+    n->takeName(&g);
+    g.replaceAllUsesWith(n);
+    g.eraseFromParent();
+  }
+}
+
+// On an M1, Metal's compiler also crashes on a freeze of a vector of booleans, or of three or more 64-bit integers. Doing
+// these one by one is not enough: its optimizer moves a freeze up to what the value was taken from, such as a load or a
+// value of a loop. So functions with a freeze and such vectors have to do without vectors.
+bool freezesWide(const Function &f) {
+  auto wide = [](const Type *t) { return wideLongs(t) || (t->isVectorTy() && t->isIntOrIntVectorTy(1)); };
+  bool freezes = false, vectors = false;
+  for (const Instruction &i : instructions(f)) {
+    freezes |= isa<FreezeInst>(i);
+    vectors |= wide(i.getType()) || any_of(i.operands(), [&](const Use &u) { return wide(u->getType()); });
+  }
+  return freezes && vectors;
+}
+
 } // namespace mcl

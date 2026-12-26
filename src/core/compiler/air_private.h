@@ -26,6 +26,8 @@ bool lowerGeneric(llvm::Module &, std::string &why);
 // linked; and what the optimizer makes of them again later, which needs no library.
 bool softenDouble(llvm::Module &, std::string &why);
 bool lateDouble(llvm::Module &, std::string &why);
+void doublesAsBits(llvm::Module &); // after both, what is left: Metal's compiler crashes on it
+bool freezesWide(const llvm::Function &); // and on this, unless the vectors are taken apart
 
 // Declares an AIR function: `pure` ones neither touch memory nor depend on other threads.
 llvm::FunctionCallee airFunction(llvm::Module &, const llvm::Twine &name, llvm::Type *ret, llvm::ArrayRef<llvm::Type *> args, bool pure);

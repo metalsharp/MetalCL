@@ -10,6 +10,7 @@
 ## Fixes to libclc
 
 - `clc_vstore.cl`: `vstore_half_rtp` and `_rtn` returned zero for values, `float` or `double`, smaller than the smallest half denormal.
+- `clc_convert_float.inc`: `convert_float_rtz`, `_rtp` and `_rtn` of doubles were wrong where the result is subnormal, on devices that flush these.
 - `clc_sign.inc`: `sign(NaN)` returned a zero with the sign of the NaN.
 - `clc_exp.inc`, `clc_exp2.inc`: `exp` and `exp2` returned zero where the result is subnormal.
 - `clc_ldexp.cl`: overflowed for large exponents and rounded twice. The compiler now expands `ldexp`.

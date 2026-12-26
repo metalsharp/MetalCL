@@ -23,6 +23,7 @@
 #include "llvm/Transforms/Scalar/GVN.h"
 #include "llvm/Transforms/Scalar/InferAddressSpaces.h"
 #include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/Scalarizer.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -1034,6 +1035,15 @@ void Lower::dropNoUndef() {
   }
 }
 
+struct SplitWide : PassInfoMixin<SplitWide> {
+  PreservedAnalyses run(Function &f, FunctionAnalysisManager &am) {
+    if (!freezesWide(f)) return PreservedAnalyses::all();
+    ScalarizerPassOptions o;
+    o.ScalarizeLoadStore = true;
+    return ScalarizerPass(o).run(f, am);
+  }
+};
+
 bool Lower::run() {
   for (GlobalVariable &g : M.globals()) // SPIR-V does not say so itself
     if (g.getAddressSpace() == kConstant && g.hasInitializer()) g.setConstant(true);
@@ -1094,7 +1104,9 @@ bool Lower::run() {
   });
   std::string why;
   if (!lateDouble(M, why) || !lowerAtomics(M, why) || !lowerIntrinsics(M, O.fast_math, why)) return fail(why);
+  doublesAsBits(M);
   passes([&](PassBuilder &, ModulePassManager &mpm) {
+    mpm.addPass(createModuleToFunctionPassAdaptor(SplitWide()));
     mpm.addPass(createModuleToFunctionPassAdaptor(DCEPass()));
     mpm.addPass(GlobalDCEPass());
     mpm.addPass(StripDeadPrototypesPass());

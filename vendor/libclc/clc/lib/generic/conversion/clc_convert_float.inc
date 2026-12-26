@@ -71,6 +71,14 @@ _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_FUNCTION(__CLC_GENTYPE_SRC x) {
 
 // Rounding mode conversion
 
+#ifndef __CLC_I2F
+// MetalCL: the floating-point number whose bits, as an integer, are d from those of r. nextafter, nextup and nextdown
+// take a subnormal r for zero on devices without subnormals, and what they returned was not next to r.
+#define __CLC_STEP(r, d)                                                       \
+  __CLC_AS_GENTYPE(                                                            \
+      (__CLC_S_GENTYPE)(__CLC_AS_S_GENTYPE(r) + (__CLC_S_GENTYPE)(d)))
+#endif
+
 _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_XCONCAT(__CLC_FUNCTION,
                                                    _rte)(__CLC_GENTYPE_SRC x) {
   return __CLC_FUNCTION(x);
@@ -93,7 +101,11 @@ _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_XCONCAT(__CLC_FUNCTION,
 #if defined(__CLC_I2F) && (__CLC_GENSIZE_SRC >= __CLC_FPSIZE)
   c = c || __CLC_CONVERT_S_GENTYPE((__CLC_GENTYPE_SRC)__CLC_SRC_MAX == x);
 #endif
+#ifdef __CLC_I2F
   __CLC_GENTYPE sel = __clc_select(r, __clc_nextafter(r, __CLC_FP_LIT(0.0)), c);
+#else
+  __CLC_GENTYPE sel = __clc_select(r, __CLC_STEP(r, -1), c);
+#endif
 #if defined(__CLC_I2F) && (__CLC_FPSIZE == 16) && (__CLC_GENSIZE_SRC >= 16)
 #if defined(__CLC_GEN_S) && (__CLC_GENSIZE_SRC == 16)
   // short is 16 bits signed, so the maximum value rounded to zero is
@@ -118,8 +130,15 @@ _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_XCONCAT(__CLC_FUNCTION,
 #else
   __CLC_GENTYPE_SRC y = __CLC_XCONCAT(__clc_convert_, __CLC_GENTYPE_SRC)(r);
 #endif
+#ifdef __CLC_I2F
   __CLC_GENTYPE sel =
       __clc_select(r, __clc_nextup(r), __CLC_CONVERT_S_GENTYPE(y < x));
+#else
+  __CLC_GENTYPE up = __clc_select(__CLC_STEP(r, -1), __CLC_STEP(r, 1),
+                                  __CLC_CONVERT_S_GENTYPE(
+                                      __CLC_AS_S_GENTYPE(r) >= (__CLC_S_GENTYPE)0));
+  __CLC_GENTYPE sel = __clc_select(r, up, __CLC_CONVERT_S_GENTYPE(y < x));
+#endif
 
 #ifndef __CLC_I2F
   if (__CLC_GENTYPE_DENORMS_ARE_ZERO)
@@ -146,7 +165,14 @@ _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_XCONCAT(__CLC_FUNCTION,
 #if defined(__CLC_I2F) && (__CLC_GENSIZE_SRC >= __CLC_FPSIZE)
   c = c || __CLC_CONVERT_S_GENTYPE((__CLC_GENTYPE_SRC)__CLC_SRC_MAX == x);
 #endif
+#ifdef __CLC_I2F
   __CLC_GENTYPE sel = __clc_select(r, __clc_nextdown(r), c);
+#else
+  __CLC_GENTYPE down = __clc_select(__CLC_STEP(r, 1), __CLC_STEP(r, -1),
+                                    __CLC_CONVERT_S_GENTYPE(
+                                        __CLC_AS_S_GENTYPE(r) >= (__CLC_S_GENTYPE)0));
+  __CLC_GENTYPE sel = __clc_select(r, down, c);
+#endif
 
 #ifndef __CLC_I2F
   if (__CLC_GENTYPE_DENORMS_ARE_ZERO)
@@ -168,3 +194,4 @@ _CLC_OVERLOAD _CLC_DEF __CLC_GENTYPE __CLC_XCONCAT(__CLC_FUNCTION,
 }
 
 #undef __CLC_SRC_MAX
+#undef __CLC_STEP

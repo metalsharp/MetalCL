@@ -50,6 +50,7 @@ The runner leaves these out, since they need another driver. Start their program
 | [`folding.py`](../tests/gpu/folding.py) and `folding.c` | Built-in functions give the same result for constants, which the compiler evaluates, as for values it cannot see |
 | [`atomics64.c`](../tests/gpu/atomics64.c) | 64-bit atomics on one address from lanes that part ways, on doubles, and in local memory. Run it with `METALCL_CALLS=1` too. |
 | [`small_floats.c`](../tests/gpu/small_floats.c) | bfloat16 and 8-bit floating point: every conversion in every rounding mode, against a search for the nearest value |
+| [`doubles.c`](../tests/gpu/doubles.c) | Double precision, against that of 1.4.0, which the test compiles beside it, and the processor's: the same bits for sums, products, quotients, roots, multiply-adds, conversions and comparisons, with every set of options that changes what is compiled. Run it from the root of the sources, with `METALCL_CALLS=1` too. |
 | [`gl_sharing.c`](../tests/gpu/gl_sharing.c) | Buffers, textures, array layers, renderbuffers and buffer textures that OpenGL and kernels use in turns. Takes the path of WineMetalGL's `libwinemetalgl.dylib`. |
 | [`vulkan_sharing.c`](../tests/gpu/vulkan_sharing.c) | 3D images, arrays and mipmap levels that Vulkan and OpenCL use in turns, and semaphores and memory between two processes. Takes the path of MetalVulkan's `libMoltenVK.dylib`. |
 | [`direct3d_sharing.c`](../tests/gpu/direct3d_sharing.c) | Buffers, subresources of texture arrays and 3D textures that Direct3D 11 and kernels use in turns, and every error the extension specifies. A Windows program. |
@@ -59,6 +60,16 @@ The runner leaves these out, since they need another driver. Start their program
 | [`program_quirks.c`](../tests/gpu/program_quirks.c) | What single programs need: Apple's undocumented `-cl-enable-amd64`, and `METALCL_HIDE_EXTENSIONS` |
 
 `METALCL_CALLS=1 METALCL_CACHE=0` makes any test use function calls in place of inlining, which otherwise only very large kernels do.
+
+## Software doubles
+
+A change to [`softfloat.cl`](../src/core/kernellib/softfloat.cl) must not change one bit of any result. Two tests compare it with [the file as it was in 1.4.0](../tests/host/softfloat_1.4.0.cl), and with a processor's doubles. `tests/gpu/doubles.c`, above, needs a GPU. [`tests/host/softfloat.cc`](../tests/host/softfloat.cc) needs only a C++ compiler, on any system, and goes deeper: every pair of special values, every distance between two exponents, many millions of operands chosen to be hard to round, every `float`, and wrong estimates of the reciprocals that division and square root start from.
+
+```sh
+clang++ -std=c++20 -O2 -ffp-contract=off -pthread tests/host/softfloat.cc -o softfloat && ./softfloat
+```
+
+[`tests/bench/doubles.py`](../tests/bench/doubles.py) measures what a change to it does for speed. It runs [`doubles.c`](../tests/bench/doubles.c) with two builds of MetalCL in turns, and also checks that both give the same results, in the math functions and in whole kernels. Its first lines say how to make the two builds.
 
 ## Metal
 

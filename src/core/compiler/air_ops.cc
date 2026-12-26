@@ -434,7 +434,7 @@ bool lowerWideAtomics(Module &m, std::string &why) {
 // --- Intrinsics ------------------------------------------------------------------------
 
 namespace {
-// AIR's math functions exist for one to four components.
+// AIR's math functions exist for one to four components. Of 64-bit integers we use two at most (freezesWide).
 Value *callAir(Module &m, IRBuilder<> &b, const Twine &name, Type *ret, ArrayRef<Value *> args) {
   auto *v = dyn_cast<FixedVectorType>(args[0]->getType());
   auto one = [&](ArrayRef<Value *> a, Type *r) {
@@ -442,7 +442,7 @@ Value *callAir(Module &m, IRBuilder<> &b, const Twine &name, Type *ret, ArrayRef
     for (Value *x : a) ts.push_back(x->getType());
     return b.CreateCall(airFunction(m, name + "." + typeName(a[0]->getType()), r, ts, true), a);
   };
-  if (!v || v->getNumElements() <= 4) return one(args, ret);
+  if (!v || v->getNumElements() <= (v->getScalarSizeInBits() == 64 ? 2 : 4)) return one(args, ret);
   Value *out = PoisonValue::get(ret);
   for (unsigned i = 0; i < v->getNumElements(); i++) {
     SmallVector<Value *, 3> a;

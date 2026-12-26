@@ -70,41 +70,68 @@ static inline D round_pack(ulong sign, int exp, ulong sig) {
 
 // --- Arithmetic ----------------------------------------------------------------------------
 
+// Each of these first does the ordinary case, normal numbers in and out, in as few and as cheap
+// steps as Apple's GPUs have: they take 32 bits at a time, shift and multiply at a quarter of the
+// speed at which they add and select, and shift by a variable at an eighth, so that multiplying
+// by a power of two is the quickest way to shift 64 bits and more. The rest goes to any_*(),
+// which are plain and slow. Both give the one right answer, to the bit: tests/host/softfloat.cc and
+// tests/gpu/doubles.c compare them with MetalCL 1.4.0's, which had only the plain way, and with
+// a processor's.
+
+#define HI(x) ((uint)((x) >> 32))
+#define LO(x) ((uint)(x))
+#define JOIN(h, l) ((ulong)(h) << 32 | (l))
+#define WIDE(a, b) ((ulong)(a) * (b)) // of uints
+
+// 2^n as a number, n below 32, made so that no compiler knows it for a power of two: it would
+// make the shift out of the multiplication again.
+static inline uint pow2(uint n) { return (uint)as_float((n + 127) << 23); }
+
 CF D __mcl_dadd(D a, D b) {
   ulong aa = a & ~SIGN, ba = b & ~SIGN;
-  if (aa - 1 >= INF - 1 || ba - 1 >= INF - 1) { // zero, infinity or NaN
+  bool swap = ba > aa, minus = (HI(a) ^ HI(b)) >> 31;
+  ulong x = swap ? ba : aa, y = swap ? aa : ba;
+  uint xh = HI(x), yh = HI(y), sign = (swap ? HI(b) : HI(a)) & 0x80000000u;
+  if (xh >= 0x7ff00000u) { // infinity or NaN
     if (aa > INF) return a | QUIET;
     if (ba > INF) return b | QUIET;
     if (aa == INF) return (a ^ b) == SIGN ? QNAN : a;
-    if (ba == INF) return b;
-    if (!aa) return ba ? b : a & b; // -0 only for -0 + -0
-    if (!ba) return a;
+    return b;
   }
-  if (ba > aa) {
-    D t = a; a = b; b = t;
-    ulong u = aa; aa = ba; ba = u;
-  }
-  int ae = aa >> 52, be = ba >> 52;
-  ulong as = aa & FRAC, bs = ba & FRAC;
-  if (!ae) ae = normalize(&as);
-  if (!be) be = normalize(&bs);
-  as = (as | ONE) << 3;
-  bs = shr_sticky((bs | ONE) << 3, (uint)(ae - be));
-  if ((a ^ b) & SIGN) {
-    as -= bs;
-    if (!as) return 0; // exactly: +0
-    int s = (int)clz(as) - 8;
-    as <<= s, ae -= s;
-  } else {
-    as += bs;
-    if (as & ONE << 4) as = shr_sticky(as, 1), ae++;
-  }
-  return round_pack(a & SIGN, ae, as);
+  // Zero and the subnormals have the exponent 1 and no implicit bit.
+  uint xe = xh >> 20, ye = yh >> 20;
+  xh = (xh & 0xfffff) | (xe ? 0x100000u : 0), yh = (yh & 0xfffff) | (ye ? 0x100000u : 0);
+  xe = xe ? xe : 1, ye = ye ? ye : 1;
+  // The larger one's leading bit goes to 62; the smaller, one bit further up, is multiplied by
+  // 2^(31-k) and divided by 2^32, for its shift by k and that one bit, 32 more by moving words.
+  uint n = xe - ye;
+  n = n < 63 ? n : 63;
+  ulong xm = JOIN(xh, LO(x)) << 10, ym = JOIN(yh, LO(y)) << 11;
+  bool far = n >= 32;
+  uint y1 = far ? HI(ym) : LO(ym), y2 = far ? 0 : HI(ym), rest = far ? LO(ym) : 0, p = pow2(~n & 31);
+  ulong w = WIDE(y1, p);
+  ym = WIDE(y2, p) + HI(w);
+  rest |= LO(w); // what is below the 64 bits: only whether it is zero matters
+  ulong r = xm + (minus ? ~ym : ym) + (ulong)(minus & (rest == 0));
+  if (!r) return a & b & SIGN; // -0 only for -0 + -0
+  // The leading bit goes to 63, or for a subnormal result the exponent to 1.
+  uint r1 = HI(r), r0 = LO(r), c = clz(r1 ? r1 : r0) + (r1 ? 0 : 32);
+  c = c < xe ? c : xe;
+  far = c >= 32;
+  r1 = far ? r0 : r1, r0 = far ? 0 : r0, p = pow2(c & 31);
+  r = WIDE(r0, p);
+  r1 = r1 * p + HI(r), r0 = LO(r);
+  // Rounded; the implicit bit, or a carry, adds one to the exponent.
+  ulong m = JOIN(r1, r0) >> 11;
+  m += (ulong)((r0 & 0x7ff) > 0x400 - (uint)((rest | (LO(m) & 1)) != 0));
+  uint h = HI(m) + ((xe - c) << 20);
+  if (h >= 0x7ff00000u) return JOIN(sign | 0x7ff00000u, 0);
+  return JOIN(sign | h, LO(m));
 }
 
 CF D __mcl_dsub(D a, D b) { return __mcl_dadd(a, b ^ SIGN); }
 
-CF D __mcl_dmul(D a, D b) {
+static D any_mul(D a, D b) {
   ulong aa = a & ~SIGN, ba = b & ~SIGN, sign = (a ^ b) & SIGN;
   if (aa > INF) return a | QUIET;
   if (ba > INF) return b | QUIET;
@@ -133,7 +160,7 @@ CF D __mcl_dmul(D a, D b) {
   return hi;
 }
 
-CF D __mcl_ddiv(D a, D b) {
+static D any_div(D a, D b) {
   ulong aa = a & ~SIGN, ba = b & ~SIGN, sign = (a ^ b) & SIGN;
   if (aa > INF) return a | QUIET;
   if (ba > INF) return b | QUIET;
@@ -158,7 +185,7 @@ CF D __mcl_ddiv(D a, D b) {
   return round_pack(sign, e, q | (ulong)(as != 0));
 }
 
-CF D __mcl_dsqrt(D a) {
+static D any_sqrt(D a) {
   ulong aa = a & ~SIGN;
   if (aa > INF) return a | QUIET;
   if (!aa) return a; // keeps the sign of zero
@@ -185,7 +212,7 @@ CF D __mcl_dsqrt(D a) {
 }
 
 // a * b + c, rounded once.
-CF D __mcl_dfma(D a, D b, D c) {
+static D any_fma(D a, D b, D c) {
   ulong aa = a & ~SIGN, ba = b & ~SIGN, ca = c & ~SIGN, ps = (a ^ b) & SIGN, cs = c & SIGN;
   if (aa > INF) return a | QUIET;
   if (ba > INF) return b | QUIET;
@@ -259,6 +286,170 @@ CF D __mcl_drem(D x, D y) {
   return ye > 0 ? s | (ulong)ye << 52 | (xm & FRAC) : s | xm >> (1 - ye);
 }
 
+// The exponent field of a normal number less one is below this; zero's, the subnormals',
+// infinity's and NaN's are not.
+#define NORMAL 0x7feu
+#define EXP(h) ((h) >> 20 & 0x7ff)
+#define SIG(h, l) JOIN(((h) & 0xfffff) | 0x100000, l)
+
+// x * y in four words
+static inline void product(ulong x, ulong y, ulong *hi, ulong *lo) {
+  ulong w0 = WIDE(LO(x), LO(y)), w1 = WIDE(HI(x), LO(y)) + HI(w0), w2 = WIDE(LO(x), HI(y)) + LO(w1);
+  *hi = WIDE(HI(x), HI(y)) + HI(w1) + HI(w2), *lo = JOIN(LO(w2), LO(w0));
+}
+
+CF D __mcl_dmul(D a, D b) {
+  uint ah = HI(a), bh = HI(b), ae = EXP(ah), be = EXP(bh);
+  uint e = ae + be - 1024; // the result's, less one, and one more if the product carries
+  if ((ae - 1 >= NORMAL) | (be - 1 >= NORMAL) | (e >= NORMAL - 1)) return any_mul(a, b);
+  ulong hi, lo;
+  product(SIG(ah, LO(a)), SIG(bh, LO(b)) << 11, &hi, &lo); // the leading bit at 115 or 116
+  bool carry = HI(hi) & 0x100000;
+  e += carry;
+  hi += carry ? 0 : hi + (HI(lo) >> 31), lo += carry ? 0 : lo;
+  // Up when above a half, or a half and odd. The implicit bit adds one to the exponent.
+  ulong r = JOIN(HI(hi) + (e << 20), LO(hi)) + (ulong)(HI(lo) > 0x80000000u - (uint)((LO(lo) | (LO(hi) & 1)) != 0));
+  return JOIN(HI(r) | ((ah ^ bh) & 0x80000000u), LO(r));
+}
+
+// sig / 2^55 as round_pack takes it, for an exponent in range.
+static inline D round_normal(uint sign, uint exp, ulong sig) {
+  ulong m = (sig + 3 + (LO(sig) >> 3 & 1)) >> 3; // carries when above a half, or a half and odd
+  return JOIN(sign | (HI(m) + ((exp - 1) << 20)), LO(m));
+}
+
+// x * d, the low 64 bits
+static inline ulong times(ulong x, int d) {
+  uint u = (uint)d;
+  ulong r = WIDE(LO(x), u);
+  return JOIN(HI(r) + HI(x) * u - (d < 0 ? LO(x) : 0), LO(r));
+}
+
+// Long division with digits of 18 bits, each estimated in single precision from what is left.
+// Nothing here needs those estimates to be good, only the reciprocal to be right to 18 bits, which
+// is checked: then no digit is off by more than 6, and what is left, below 2^56, cannot
+// wrap around. So q is the quotient if and only if that ends in [0, y). If either
+// ever fails, any_div() does it bit by bit.
+CF D __mcl_ddiv(D a, D b) {
+  uint ah = HI(a), bh = HI(b), ae = EXP(ah), be = EXP(bh), sign = (ah ^ bh) & 0x80000000u;
+  if ((ae - 1 >= NORMAL) | (be - 1 >= NORMAL)) return any_div(a, b);
+  ulong x = SIG(ah, LO(a)), y = SIG(bh, LO(b));
+  float top = (float)(uint)(y >> 21), inv = native_recip(top);
+  bool good = fabs(inv * top - 1.0f) < 0x1p-18f;
+  inv *= 0x1p22f;
+  int d = (int)rint((float)(int)(x >> 25) * inv * 2.0f);
+  long r = (x << 19) - times(y, d);
+  ulong q = (ulong)(uint)d << 18;
+  d = (int)rint((float)(int)(r >> 25) * inv);
+  r = (r << 18) - times(y, d);
+  q = (q + (ulong)(long)d) << 18;
+  d = (int)rint((float)(int)(r >> 25) * inv);
+  r = (r << 18) - times(y, d);
+  q += (ulong)(long)d;
+  bool under = r < 0;
+  r += under ? y : 0, q -= (ulong)under;
+  uint e = ae - be + 1023;
+  if (!(good & ((ulong)r < y) & (e - 2 < NORMAL - 1))) return any_div(a, b);
+  bool low = !(HI(q) & 0x800000u);
+  q += low ? q : 0, e -= low;
+  return round_normal(sign, e, q | (ulong)(r != 0));
+}
+
+// The same for the square root: s is it if and only if 0 <= x - s * s <= 2 * s. With an estimate
+// right to 18 bits, no digit is off by more than 9, and what is left stays below 2^61.
+CF D __mcl_dsqrt(D a) {
+  uint ah = HI(a);
+  if (ah - 0x100000u >= NORMAL << 20) return any_sqrt(a); // negative ones too
+  uint e = ah >> 20;
+  ulong x = SIG(ah, LO(a));
+  x += e & 1 ? 0 : x;
+  // The root of x * 2^58: 20 bits of it, then twice 18 more.
+  float top = (float)(uint)(x >> 22), inv = native_rsqrt(top), root = top * inv;
+  bool good = fabs(root * inv - 1.0f) < 0x1p-17f;
+  uint s0 = (uint)rint(root * 16.0f);
+  inv *= 64.0f;
+  long r = x - (WIDE(s0, s0) << 14);
+  int d = (int)rint((float)(int)(r >> 7) * inv);
+  r = (r << 22) - times(((ulong)s0 << 19) + (ulong)(long)d, d);
+  ulong s = ((ulong)s0 << 18) + (ulong)(long)d;
+  d = (int)rint((float)(int)(r >> 12) * inv * 2.0f);
+  r = (r << 36) - times((s << 19) + (ulong)(long)d, d);
+  s = (s << 18) + (ulong)(long)d;
+  bool under = r < 0;
+  s -= (ulong)under;
+  ulong twice = s << 1;
+  r += under ? twice + 1 : 0;
+  if (!(good & ((ulong)r <= twice))) return any_sqrt(a);
+  return round_normal(0, (e + 1023) >> 1, s | (ulong)(r != 0));
+}
+
+// a * b + c, rounded once. The sum is in 128 bits, the leading bit of the one with the larger
+// exponent at 116 (or 115, of a product), with room above it.
+CF D __mcl_dfma(D a, D b, D c) {
+  uint ah = HI(a), bh = HI(b), ch = HI(c), ae = EXP(ah), be = EXP(bh), ce = EXP(ch);
+  if ((ae - 1 >= NORMAL) | (be - 1 >= NORMAL) | (ce > NORMAL)) return any_fma(a, b, c);
+  ulong ph, pl;
+  product(SIG(ah, LO(a)), SIG(bh, LO(b)) << 11, &ph, &pl);
+  int pe = (int)(ae + be) - 1022;
+  ulong cm = JOIN((ch & 0xfffff) | (ce ? 0x100000 : 0), LO(c));
+  ce = ce ? ce : 1; // zero and the subnormals, as in __mcl_dadd
+  int n = pe - (int)ce;
+  bool product_first = n >= 0;
+  int e = product_first ? pe : (int)ce;
+  ulong xh = product_first ? ph : cm, xl = product_first ? pl : 0;
+  uint y3 = product_first ? HI(cm) : HI(ph), y2 = product_first ? LO(cm) : LO(ph);
+  uint y1 = product_first ? 0 : HI(pl), y0 = product_first ? 0 : LO(pl);
+  // Down by n: whole words, one too many, and then up by less than a word.
+  n = product_first ? n : -n;
+  n = n < 127 ? n : 127;
+  uint words = (uint)(n + 31) >> 5, p = pow2(-n & 31), rest = 0, last = 0;
+  bool t = words & 4;
+  rest = t ? y2 | y1 | y0 : 0, last = t ? y3 : 0;
+  y3 = t ? 0 : y3, y2 = t ? 0 : y2, y1 = t ? 0 : y1, y0 = t ? 0 : y0;
+  t = words & 2;
+  rest |= t ? y0 : 0, last = t ? y1 : last;
+  y0 = t ? y2 : y0, y1 = t ? y3 : y1, y2 = t ? 0 : y2, y3 = t ? 0 : y3;
+  t = words & 1;
+  rest |= t ? last : 0, last = t ? y0 : last;
+  y0 = t ? y1 : y0, y1 = t ? y2 : y1, y2 = t ? y3 : y2, y3 = t ? 0 : y3;
+  ulong w = WIDE(last, p);
+  rest |= LO(w);
+  w = WIDE(y0, p) + HI(w), y0 = LO(w);
+  w = WIDE(y1, p) + HI(w);
+  ulong yl = JOIN(LO(w), y0), yh = WIDE(y2, p) + HI(w);
+  yh = JOIN(HI(yh) + y3 * p, LO(yh));
+  // Plus or minus that.
+  uint sign = (ah ^ bh) & 0x80000000u;
+  bool minus = (sign ^ ch) >> 31;
+  sign = product_first ? sign : ch & 0x80000000u;
+  yl = minus ? ~yl : yl, yh = minus ? ~yh : yh;
+  ulong rl = xl + yl, rh = xh + yh + (ulong)(rl < xl), one = minus & (rest == 0);
+  rl += one, rh += (ulong)(rl < one);
+  if (HI(rh) >> 31) { // which only happens where nothing was shifted out
+    rl = -rl, rh = ~rh + (ulong)(rl == 0);
+    sign ^= 0x80000000u;
+  }
+  if (!(rh | rl)) return any_fma(a, b, c); // for the sign of zero
+  // The leading bit goes to 127.
+  uint r3 = HI(rh), r2 = LO(rh), r1 = HI(rl), r0 = LO(rl);
+  uint s = 0;
+  t = !(r3 | r2);
+  r3 = t ? r1 : r3, r2 = t ? r0 : r2, r1 = t ? 0 : r1, r0 = t ? 0 : r0, s = t ? 64 : 0;
+  t = !r3;
+  r3 = t ? r2 : r3, r2 = t ? r1 : r2, r1 = t ? r0 : r1, r0 = t ? 0 : r0, s = t ? s + 32 : s;
+  uint k = clz(r3);
+  p = pow2(k);
+  rest |= r0;
+  w = WIDE(r1, p), rest |= LO(w);
+  w = WIDE(r2, p) + HI(w);
+  r3 = r3 * p + HI(w), r2 = LO(w);
+  e += 10 - (int)(s + k);
+  if ((uint)e >= NORMAL) return any_fma(a, b, c);
+  ulong m = JOIN(r3, r2) >> 11;
+  m = JOIN(HI(m) + ((uint)e << 20), LO(m)) + (ulong)((r2 & 0x7ff) > 0x400 - (uint)((rest | (LO(m) & 1)) != 0));
+  return JOIN(HI(m) | sign, LO(m));
+}
+
 // --- Comparison ----------------------------------------------------------------------------
 
 // 0: equal, 1: greater, 2: less, 3: unordered. LLVM's fcmp predicates are masks of those.
@@ -304,7 +495,7 @@ CF int __mcl_dclass(D x) {
 
 // --- Conversions ---------------------------------------------------------------------------
 
-CF D __mcl_f2d(uint f) {
+static D any_f2d(uint f) {
   ulong sign = (ulong)(f & 0x80000000u) << 32;
   int e = f >> 23 & 0xff;
   ulong m = f & 0x7fffff;
@@ -317,7 +508,13 @@ CF D __mcl_f2d(uint f) {
   return sign | (ulong)(e - 127 + 1023) << 52 | m << 29;
 }
 
-CF uint __mcl_d2f(D d) {
+CF D __mcl_f2d(uint f) {
+  uint a = f & 0x7fffffffu;
+  if (a - 0x800000u >= 0x7f000000u) return any_f2d(f); // zero and all that is not normal
+  return JOIN((f & 0x80000000u) | ((a >> 3) + ((1023 - 127) << 20)), f << 29);
+}
+
+static uint any_d2f(D d) {
   uint sign = (uint)(d >> 32) & 0x80000000u;
   ulong a = d & ~SIGN;
   if (a > INF) return sign | 0x7fc00000u | (uint)((a & FRAC) >> 29);
@@ -333,6 +530,14 @@ CF uint __mcl_d2f(D d) {
   uint rest = sig & 7, r = sign | (uint)e << 23 | ((uint)(sig >> 3) & 0x7fffff);
   if (rest > 4 || (rest == 4 && (r & 1))) r++;
   return r;
+}
+
+CF uint __mcl_d2f(D d) {
+  uint h = HI(d), l = LO(d), a = h & 0x7fffffffu;
+  if (a - 0x38100000u >= 0x47f00000u - 0x38100000u) return any_d2f(d); // of the floats' normal exponents
+  uint r = (a << 3 | l >> 29) - ((1023 - 127) << 23), rest = l & 0x1fffffffu;
+  r += rest > 0x10000000u - (r & 1); // into the exponent if it carries, and on to infinity
+  return (h & 0x80000000u) | r;
 }
 
 CF ushort __mcl_d2h(D d) {
